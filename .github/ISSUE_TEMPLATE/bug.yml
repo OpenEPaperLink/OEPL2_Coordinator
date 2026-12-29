@@ -1,0 +1,55 @@
+name: Coordinator bug
+description: Something in the coordinator or its web UI doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never attach the data folder or paste keys**: the debug bundle has them removed.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: "1. ...\n2. ..."
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Coordinator, AP firmware, and the tag firmware involved (Settings → About, Access points, the tag's page).
+      placeholder: "coordinator 2.2.0, AP 030C (C6), tag oepl2-zbs243 001E"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system, Python version, browser.
+      placeholder: "Debian 12, Python 3.11, Firefox 133"
+    validations:
+      required: true
+  - type: textarea
+    id: power
+    attributes:
+      label: Power
+      description: How the tags involved are powered (battery and kind, or a supply or programmer), and the APs.
+    validations:
+      required: true
+  - type: textarea
+    id: bundle
+    attributes:
+      label: Debug bundle
+      description: Settings → About → Debug bundle (or the tag's page → Debug bundle). Attach the zip here.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Tag serial log (if you have one)
+      description: For tag problems, the tag's serial output around the problem helps a lot.
+      render: text

@@ -1,0 +1,7 @@
+# The OEPL2 coordinator (Python 3.10 or newer; tested with 3.12)
+aiohttp>=3.9
+cryptography>=41
+pillow>=10.0
+pyserial>=3.5
+# USB flashing of access points (Access points -> Flash a device); esptool 5 command syntax
+esptool>=5.0

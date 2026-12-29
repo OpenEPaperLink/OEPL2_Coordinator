@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
+"""Access points: list, USB candidates, add (USB provisioning or manual path), rename / move / RF switch, remove,
+firmware (library, sources, update over the link, USB flashing), pacing override for benchmarks
+(docs/api.md "Access points")."""
+from aiohttp import web
+
+import aplink
+from webapp import blocking, body_json, err, ok
+
+
+def setup(app, ctx):
+    c = ctx.coord
+    r = web.RouteTableDef()
+
+    def aps():
+        with c.lock:
+            return [c.ap_view(m, l) for m, l in c.links.items()]
+
+    @r.get("/api/aps")
+    async def list_aps(req):
+        return web.json_response(aps())
+
+    @r.get("/api/aps/candidates")
+    async def candidates(req):
+        return web.json_response(await blocking(c.ap_candidates))
+
+    @r.post("/api/aps")
+    async def add(req):
+        """{port, name}: provision a USB AP found by /candidates. {target, psk?, name}: add by path."""
+        b = await body_json(req)
+        try:
+            if b.get("port"):
+                res = await blocking(c.add_ap, b["port"], str(b.get("name", "")))
+            elif b.get("target"):
+                res = await blocking(c.add_ap_manual, b["target"], str(b.get("psk") or ""), str(b.get("name", "")))
+            else:
+                return err("give port (USB provisioning) or target (serial path or socket://host:port)")
+        except Exception as e:  # noqa: BLE001 - report to the UI (serial/socket errors, timeouts, validation)
+            return err(str(e))
+        return ok(**res)
+
+    # ---- AP firmware: library, release sources, update over the link, flashing over USB (docs/api.md)
+    @r.get("/api/aps/firmware")
+    async def firmware(req):
+        return web.json_response(await blocking(c.ap_firmware))
+
+    @r.post("/api/aps/firmware/fetch")
+    async def fw_fetch(req):
+        try:
+            return ok(report=await blocking(c.fetch_firmware))
+        except Exception as e:  # noqa: BLE001
+            return err(str(e))
+
+    @r.put("/api/aps/firmware/sources")
+    async def fw_sources(req):
+        b = await body_json(req)
+        try:
+            return ok(sources=c.set_fw_sources(b.get("sources") or []))
+        except ValueError as e:
+            return err(str(e))
+
+    @r.post("/api/aps/firmware/upload")
+    async def fw_upload(req):
+        name, blob = "firmware.bin", None
+        async for part in await req.multipart():
+            if part.name == "file":
+                name = part.filename or name
+                blob = await part.read()
+        if not blob:
+            return err("no firmware file")
+        try:
+            return ok(file=c.fwlib.add_upload(name, blob))
+        except ValueError as e:
+            return err(str(e))
+
+    @r.delete("/api/aps/firmware/{fid}")
+    async def fw_delete(req):
+        try:
+            c.fwlib.remove(req.match_info["fid"])
+        except KeyError:
+            return err("no such downloaded or uploaded file", 404)
+        return ok()
+
+    @r.get("/api/usb")
+    async def usb(req):
+        return web.json_response(await blocking(c.usb_devices))
+
+    @r.post("/api/usb/flash")
+    async def usb_flash(req):
+        """{port, file, name?}: write a full image to an Espressif USB device, then provision it as an AP."""
+        b = await body_json(req)
+        try:
+            st = c.usb_flash(str(b.get("port") or ""), str(b.get("file") or ""), str(b.get("name") or ""))
+        except KeyError:
+            return err("no such firmware file", 404)
+        except ValueError as e:
+            return err(str(e))
+        return ok(flash=st)
+
+    @r.post("/api/aps/{mac}/update")
+    async def update(req):
+        """{file}: update the AP's firmware over its link (AP fw 0303+)."""
+        b = await body_json(req)
+        try:
+            st = await blocking(c.ap_update_file, req.match_info["mac"], str(b.get("file") or ""))
+        except KeyError:
+            return err("no such firmware file", 404)
+        except ValueError as e:
+            return err(str(e))
+        return ok(ota=st)
+
+    @r.get("/api/aps/{mac}/stats")
+    async def stats(req):
+        return web.json_response(c.ap_stats.get(req.match_info["mac"]) or {})
+
+    @r.patch("/api/aps/{mac}")
+    async def change(req):
+        b = await body_json(req)
+        try:
+            c.set_ap(req.match_info["mac"], alias=b.get("alias"), rf_enabled=b.get("rf_enabled"),
+                     target=b.get("target"), tx_power=b.get("tx_power"))
+        except KeyError:
+            return err("no such AP", 404)
+        except ValueError as e:
+            return err(str(e))
+        return ok()
+
+    @r.delete("/api/aps/{mac}")
+    async def remove(req):
+        c.remove_ap(req.match_info["mac"])
+        return ok()
+
+    @r.post("/api/aps/{mac}/pace")
+    async def pace(req):  # benchmarks: override tags' gapQ / ack (null = the tag's own)
+        b = await body_json(req)
+        link = c.links.get(req.match_info["mac"])
+        if not link or not link.up:
+            return err("AP not connected", 404)
+        g, a = b.get("gapq"), b.get("ack")
+        link.send(aplink.M_PACE, bytes([0xFF if g is None else int(g), 0xFF if a is None else int(a)]))
+        return ok()
+
+    app.add_routes(r)

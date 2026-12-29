@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
+"""OEPL1 bridge (oepl1.py): magic patch, offer, blocks on request, completion, the migrated tag joining."""
+import hashlib
+import os
+import struct
+import unittest
+from unittest import mock
+
+from fakes import FakeLink, cleanup, ev_join, ev_oepl1, tempdata
+import aplink
+import coordinator
+import oepl1
+import proto
+
+OLD = "0000027700112233"
+
+
+def oepl2_image(size=9000):
+    b = bytearray(size)
+    b[0] = 0x02
+    m = b"OEPL2-FW/M2_ZBS_29_SSDVAR_BWR/0x0015\0"
+    b[300:300 + len(m)] = m
+    return bytes(b)
+
+
+class TestBridge(unittest.TestCase):
+    def setUp(self):
+        self.d = tempdata({})
+        self.c = coordinator.Coordinator(self.d)
+        self.c._stop = True
+        self.l1 = FakeLink("02aa00fffe000001", fw=0x0305)
+        self.c.links = {"02aa00fffe000001": self.l1}
+        self.img = os.path.join(self.d, "fw.bin")
+        with open(self.img, "wb") as f:
+            f.write(oepl2_image())
+        self.p = mock.patch.object(oepl1, "build_path", lambda b, d=None: self.img)
+        self.p.start()
+
+    def tearDown(self):
+        self.p.stop()
+        cleanup(self.d)
+
+    def test_patch(self):
+        out = oepl1.patch_image(oepl2_image(), 0x22)
+        self.assertEqual(struct.unpack("<Q", out[0x8B:0x93])[0], 0xDEADD0D0BEEFCAFE + 0x22)
+        self.assertEqual(len(out), 9000)
+        bad = bytearray(oepl2_image())
+        bad[0x8C] = 1
+        with self.assertRaises(ValueError):
+            oepl1.patch_image(bytes(bad), 0x22)
+
+    def test_switch_sends_cfg(self):
+        self.c.oepl1.set_enabled(True)
+        self.assertEqual(self.l1.of(oepl1.M_OEPL1_CFG)[-1][0], 1)
+        self.c.oepl1.set_enabled(False)
+        self.assertEqual(self.l1.of(oepl1.M_OEPL1_CFG)[-1][0], 0)
+
+    def test_migration(self):
+        with self.assertRaises(ValueError):
+            self.c.oepl1.migrate(OLD)  # switch off
+        self.c.oepl1.set_enabled(True)
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(OLD, batt=2500, hw=0x01))
+        self.assertEqual(self.c.oepl1.check(OLD)[1], None)  # OEPL1's battery reading does not block
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(OLD, batt=2950, hw=0x01))
+        self.assertEqual(self.c.oepl1.check(OLD), ("M2_ZBS_29_SSDVAR_BWR", None))
+        m = self.c.oepl1.migrate(OLD)
+        offer = self.l1.of(oepl1.M_OEPL1_OFFER)[-1]
+        self.assertEqual(proto.mac_str(offer[:8]), OLD)
+        iid, size = struct.unpack("<II", offer[8:16])
+        blob = self.c.oepl1.blobs[iid]
+        self.assertEqual(offer[16:24], hashlib.md5(blob).digest()[:8])
+        self.assertEqual(size, 9000)
+        self.assertTrue(self.l1.of(aplink.M_JOIN_SET))  # the APs expect its JOIN_REQ
+        # the AP asks for block 2: the last 808 bytes in one record
+        self.c._on_event(self.l1, oepl1.E_OEPL1_NEED, proto.mac_bytes(OLD) + struct.pack("<IB", iid, 2))
+        data = self.l1.of(oepl1.M_OEPL1_DATA)
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0][7:], blob[8192:])
+        self.c._on_event(self.l1, oepl1.E_OEPL1_XFER, proto.mac_bytes(OLD) + bytes([0, 2, 42, 42]) + b"\0\0")
+        self.assertEqual(m["state"], "transferring")
+        self.c._on_event(self.l1, oepl1.E_OEPL1_XFER, proto.mac_bytes(OLD) + bytes([1, 0, 0, 0]) + b"\0\0")
+        self.assertEqual(m["state"], "applying")
+        # it boots OEPL2 and asks to join, with pairing closed: listed as a new tag
+        self.assertFalse(self.c.pairing.is_open())
+        self.c._on_event(self.l1, aplink.E_JOIN, ev_join(OLD))
+        t = self.c.tag(OLD)
+        self.assertEqual(t["state"], "pending")
+        self.assertIn("Migrated from OEPL1", t["note"])
+        self.assertNotIn(OLD, self.c.state["oepl1"])
+
+    def test_m3_unchanged(self):
+        """Solum M3 (nRF52811): the image goes out as it is, after the nrf52811 check; no magic, no 0xF000 limit."""
+        m3 = "000007000a0b0c9a"
+        b = bytearray(struct.pack("<II", 0x20006000, 0x00004101) + bytes(120580 - 8))
+        mk = b"OEPL2-FW/M3_UNIVERSAL/0x020E\0"
+        b[0x400:0x400 + len(mk)] = mk
+        with open(self.img, "wb") as f:
+            f.write(bytes(b))
+        self.c.oepl1.set_enabled(True)
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(m3, hw=0x31))
+        self.assertEqual(self.c.oepl1.check(m3), ("M3_UNIVERSAL", None))
+        m = self.c.oepl1.migrate(m3)
+        self.assertEqual((m["size"], m["blocks"], m["fw"]), (120580, 30, "020e"))
+        self.assertEqual(self.c.oepl1.blobs[m["image_id"]], bytes(b))
+        # a ZBS243 image where the M3 image should be is refused
+        with open(self.img, "wb") as f:
+            f.write(oepl2_image())
+        self.c.oepl1.cancel(m3, quiet=True)
+        with self.assertRaises(ValueError):
+            self.c.oepl1.migrate(m3)
+
+    def test_refused_board(self):
+        self.c.oepl1.set_enabled(True)
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(OLD, hw=0xB3))  # Gicisky (Telink): no OEPL2 build
+        self.assertIn("no OEPL2 build", self.c.oepl1.check(OLD)[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

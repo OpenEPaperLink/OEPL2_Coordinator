@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OEPL2 coordinator</title>
+<link rel="icon" href="/static/img/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/css/app.css">
+<script type="module" src="/static/js/main.js"></script>
+</head>
+<body>
+<div id="login" hidden>
+  <div class="brand">
+    <img src="/static/img/logo.svg" alt="OEPL2">
+    <p>secure e-paper link</p>
+  </div>
+  <div class="side">
+    <form id="loginForm" autocomplete="on">
+      <div>
+        <h1 id="loginTitle">Sign in</h1>
+        <p class="lead" id="loginLead"></p>
+      </div>
+      <label>User name<input id="loginUser" name="username" autocomplete="username" required></label>
+      <label>Password<input id="loginPass" name="password" type="password" autocomplete="current-password" required></label>
+      <label id="loginPass2Row" hidden>Password again<input id="loginPass2" type="password" autocomplete="new-password"></label>
+      <div class="err" id="loginErr"></div>
+      <button id="loginBtn" type="submit">Sign in</button>
+    </form>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <nav class="side" id="nav">
+    <div class="logo"><img src="/static/img/mark.svg" alt=""><div>OEPL2<small>coordinator</small></div></div>
+    <ul id="navlist"></ul>
+    <div class="foot">Signed in as <b id="whoami"></b><br><button id="logout" type="button">Sign out</button></div>
+  </nav>
+  <div class="scrim" id="scrim"></div>
+  <div class="main">
+    <header class="top">
+      <button class="btn burger" id="burger" type="button" aria-label="Menu"></button>
+      <h2 id="pageTitle"></h2>
+      <div class="search"><span id="searchIcon"></span><input id="search" type="search" placeholder="Search tags by name, MAC, type or AP" autocomplete="off"></div>
+      <span class="conn" id="conn"><i></i><span>connecting</span></span>
+    </header>
+    <div class="content" id="content"></div>
+  </div>
+</div>
+<div id="drawerScrim" hidden></div>
+<aside class="drawer" id="drawer" aria-hidden="true"></aside>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

@@ -1,0 +1,14 @@
+name: Feature idea
+description: Something the coordinator or its web UI could do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you'd like, and what for
+    validations:
+      required: true
+  - type: textarea
+    id: tags
+    attributes:
+      label: Which tags or APs it is about (if any)

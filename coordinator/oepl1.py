@@ -1,0 +1,285 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
+"""OEPL1 bridge, coordinator side: OEPL1 tags heard by the APs, and moving them to OEPL2 by an OEPL1 firmware update
+(OEPL2_Protocol spec/13-oepl1-bridge.md). Separate from the OEPL2 engine on purpose, like the AP's oepl1.c:
+the engine calls on_event / on_ready / expecting and the views; delete this module when no OEPL1 tags are left.
+
+Off by default ("Show OEPL1 tags"). While off the APs only listen and nothing is kept or shown. While on, the
+APs answer OEPL1 pings and check-ins with "no data" (so tags that lost their OEPL1 AP associate and say what they
+are), the tags are listed, and a tag with an OEPL2 build for its board can be migrated.
+
+Migration: a ZBS243 OEPL2 tag image of the matching build gets the OEPL1 board magic at 0x8B (the 8 bytes the OEPL2
+build leaves blank); a Solum M3 (nRF52811) image goes out unchanged (OEPL1 M3 firmware checks only the MD5, so the
+coordinator's nrf52811 image check is the guard). Its MD5 becomes the dataVer, and every AP offers it to that tag. The AP fetches it 4 KB block by block.
+After the transfer the tag applies it and boots OEPL2 unpaired, keeping its MAC; the APs are told to expect its
+JOIN_REQ even with pairing closed, and it shows up as a new tag to pair.
+"""
+import hashlib
+import os
+import struct
+import time
+
+import proto
+
+M_OEPL1_CFG, M_OEPL1_OFFER, M_OEPL1_DATA = 0x31, 0x32, 0x33
+E_OEPL1, E_OEPL1_NEED, E_OEPL1_XFER = 0xAC, 0xB1, 0xB2
+AP_FW_BRIDGE = 0x0305  # AP firmware that can answer OEPL1 tags
+
+TYPES = {0xE5: "check-in", 0xE3: "short check-in", 0xED: "ping"}
+HW = {0x00: '1.54" SSD', 0x01: '2.9" SSD', 0x02: '4.2" SSD', 0x03: '2.2" SSD', 0x04: '2.6" SSD', 0x11: '2.9" UC',
+      0x12: '4.2" UC', 0x21: '2.9" freezer', 0x22: '2.7" UC', 0x25: '1.54" 200x200 BW', 0x27: '2.9" UC BW',
+      # Gicisky / PICKSMART (Telink, not ZBS243: no OEPL2 build)
+      0xB0: 'Gicisky 2.1" BW', 0xB1: 'Gicisky 2.1" BWR', 0xB2: 'Gicisky 2.9" BW', 0xB3: 'Gicisky 2.9" BWR',
+      0xB4: 'Gicisky 4.2" BW', 0xB5: 'Gicisky 4.2" BWR', 0xB8: 'Gicisky 7.4" BW', 0xB9: 'Gicisky 7.4" BWR',
+      # Solum M3 (nRF52811)
+      0x2F: 'M3 4.3" BWR', 0x31: 'M3 2.2" BWR'}
+# OEPL1 hwType -> the OEPL2 build that runs on it (subtype 0 boards; OEPL2_Protocol spec/13-oepl1-bridge.md)
+BUILDS = {0x00: "M2_ZBS_16_SSDVAR_152_BWR", 0x01: "M2_ZBS_29_SSDVAR_BWR", 0x02: "M2_ZBS_42_SSDVAR_BWR",
+          0x03: "M2_ZBS_22_SSDVAR_BWR", 0x04: "M2_ZBS_26_SSDVAR_BWR", 0x12: "M2_ZBS_42_UCVAR_BWR", 0x22: "M2_ZBS_27_UCVAR_BWR"}
+# Solum M3 (nRF52811): one OEPL2 build for every M3 size (the tag reads its type from the UICR). Only types tested
+# on a display are listed; the M3 firmware knows more (2F tested; 31 at the nRF session's request)
+NRF_BUILDS = {0x2F: "M3_UNIVERSAL", 0x31: "M3_UNIVERSAL"}
+MAGIC_BASE = 0xDEADD0D0BEEFCAFE
+MAGIC_AT = 0x8B
+WAKE_FW_REFUSED = 0xE0  # the tag refused the image (board magic): the OEPL1 "failed update" wake reason
+CHECKIN_MIN = 5         # minutes between check-ins of OEPL1 tags we answer (a migration starts at the next one)
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def patch_image(blob, hw, subtype=0):
+    """The OEPL2 image with the OEPL1 board magic at 0x8B; refuses an image without the blank there."""
+    if len(blob) > 0xF000:
+        raise ValueError("image too large for an OEPL1 update (%d bytes)" % len(blob))
+    if blob[MAGIC_AT:MAGIC_AT + 8] != bytes(8):
+        raise ValueError("this OEPL2 image has no blank board magic at 0x8B (tag firmware before 0011)")
+    magic = struct.pack("<Q", (MAGIC_BASE + hw + 256 * subtype) & 0xFFFFFFFFFFFFFFFF)
+    return blob[:MAGIC_AT] + magic + blob[MAGIC_AT + 8:]
+
+
+def build_path(build, datadir=None):
+    """Where the OEPL2 image for a build is: ZBS243 builds from tag/build, M3 images in <data>/firmware/tag/."""
+    if build in NRF_BUILDS.values():
+        return os.path.join(datadir or os.path.join(REPO, "data"), "firmware", "tag", build + ".bin")
+    return os.path.join(REPO, "tag", "build", "main_" + build, "fw.bin")
+
+
+def target(hw):
+    """(build, chip) of the OEPL2 firmware for an OEPL1 hwType, or (None, None)."""
+    if hw in BUILDS:
+        return BUILDS[hw], "zbs243"
+    if hw in NRF_BUILDS:
+        return NRF_BUILDS[hw], "nrf52811"
+    return None, None
+
+
+def migration_image(raw, hw, build, chip):
+    """(image to send, parsed marker). ZBS243: patched with the board magic; nrf52811: checked, sent as it is."""
+    fw = proto.parse_fw(raw, chip)
+    if fw["build"] != build:
+        raise ValueError("the image for %s says it is %s" % (build, fw["build"]))
+    return (patch_image(raw, hw) if chip == "zbs243" else raw), fw
+
+
+class Bridge:
+    def __init__(self, coord):
+        self.c = coord
+        self.blobs = {}  # image id -> patched image
+
+    # ---- state
+    @property
+    def enabled(self):
+        return bool(self.c.state.get("oepl1_enabled"))
+
+    def recs(self):
+        return self.c.state.setdefault("oepl1", {})
+
+    def set_enabled(self, on):
+        self.c.state["oepl1_enabled"] = bool(on)
+        if not on:
+            for mac, r in self.recs().items():
+                if r.get("migration", {}).get("state") in ("offered", "transferring"):
+                    self.cancel(mac, quiet=True)
+        self.c._save()
+        self.send_cfg()
+        self.c.event(None, "OEPL1 tags %s" % ("shown: the APs answer them, migration possible" if on else
+                                               "hidden: the APs only listen"), kind="oepl1")
+
+    def capable(self, link):
+        return (link.fw or 0) >= AP_FW_BRIDGE
+
+    def send_cfg(self, links=None):
+        for l in links if links is not None else self.c._up_links():
+            if self.capable(l):
+                l.send(M_OEPL1_CFG, bytes([1 if self.enabled else 0]) + struct.pack("<H", CHECKIN_MIN))
+
+    def on_ready(self, link):
+        self.send_cfg([link])
+        for mac, r in self.recs().items():
+            m = r.get("migration") or {}
+            if m.get("state") in ("offered", "transferring") and m.get("image_id") in self.blobs:
+                self._offer(mac, m, [link])
+
+    # ---- AP events
+    def on_event(self, link, et, p):
+        if et == E_OEPL1:
+            self._heard(link.mac[::-1].hex(), p)
+        elif et == E_OEPL1_NEED:
+            mac, iid, block = proto.mac_str(p[:8]), struct.unpack("<I", p[8:12])[0], p[12]
+            blob = self.blobs.get(iid)
+            if blob is None:
+                return
+            data = blob[block * 4096:(block + 1) * 4096]
+            for off in range(0, len(data), 1024):
+                link.send(M_OEPL1_DATA, struct.pack("<IBH", iid, block, off) + data[off:off + 1024])
+        elif et == E_OEPL1_XFER:
+            mac, kind, block, parts, frames = proto.mac_str(p[:8]), p[8], p[9], p[10], p[11]
+            r = self.recs().get(mac)
+            m = (r or {}).get("migration")
+            if not m:
+                return
+            if kind == 0:
+                m["state"] = "transferring"
+                m["blocks_done"] = max(m.get("blocks_done", 0), block + 1)
+                m["frames"] = m.get("frames", 0) + frames
+                m.setdefault("started", time.time())
+            elif kind == 1:
+                m.update(state="applying", transferred=time.time())
+                self.c.event(mac, "OEPL1 tag %s: OEPL2 firmware transferred (%.0f s); it applies it and boots OEPL2 "
+                                  "(unpaired, unless it still has an OEPL2 key)" % (mac, time.time() - m.get("started", m["queued"])),
+                             kind="oepl1")
+                self.c._save()
+            elif kind == 2:
+                m["refusals"] = m.get("refusals", 0) + 1
+
+    def _heard(self, ap, p):
+        if not self.enabled or len(p) < 12:
+            return
+        mac, typ, rssi, lqi, ch = proto.mac_str(p[:8]), p[8], struct.unpack("b", p[9:10])[0], p[10], p[11]
+        # (a MAC we know as an OEPL2 tag is listed too: someone put OEPL1 firmware back on it)
+        recs = self.recs()
+        new = mac not in recs
+        rec = recs.setdefault(mac, {"mac": mac, "first_seen": time.time()})
+        rec.update({"last_seen": time.time(), "ap": ap, "channel": ch, "rssi": rssi, "lqi": lqi,
+                    "last_type": TYPES.get(typ, "%02x" % typ)})
+        body = p[12:]
+        if typ == 0xE5 and len(body) >= 13:  # AvailDataReq: checksum lqi rssi temp batt(2) hw wake caps ver(2) ch mode
+            batt, hw, wake, caps, ver = struct.unpack("<HBBBH", body[4:11])
+            rec.update({"battery_mv": batt, "hw": hw, "hw_name": HW.get(hw, "%02x" % hw), "wake": wake, "caps": caps,
+                        "fw": ver, "tag_channel": body[11]})
+            m = rec.get("migration")
+            if wake == WAKE_FW_REFUSED and m and m.get("state") in ("transferring", "applying"):
+                m.update(state="refused", error="the tag refused the image (board check): probably a board variant "
+                                                "without an OEPL2 build yet")
+                self._withdraw(mac)
+                self.c.event(mac, "OEPL1 tag %s refused the OEPL2 image (board variant)" % mac, kind="oepl1",
+                             level="warn")
+        if new or typ == 0xE5:
+            self.c.event(None, "OEPL1 tag %s heard on ch %d via AP %s (%s, %d dBm)%s" % (
+                mac, ch, self.c.ap_name(ap), rec["last_type"], rssi,
+                (": %s, fw %04x, %d mV" % (rec["hw_name"], rec["fw"], rec["battery_mv"])) if "hw" in rec else ""),
+                kind="oepl1", details=dict(rec))
+            self.c._save()
+
+    # ---- migration
+    def check(self, mac):
+        """(build, None) if the tag can be migrated now, else (None, reason)."""
+        r = self.recs().get(mac)
+        if not r:
+            return None, "unknown OEPL1 tag"
+        if "hw" not in r:
+            return None, "the tag has not said what it is yet (it needs a full check-in)"
+        b, _ = target(r["hw"])
+        if not b:
+            return None, "no OEPL2 build for this board (%s) yet" % r.get("hw_name")
+        if not self.c.tag_image_path(b):
+            return None, ("the OEPL2 firmware for %s is not in the firmware library: check the firmware sources "
+                          "(Settings), or upload it" % b)
+        # no battery gate: OEPL1 firmware does not use the SoC battery gauge and its reading is not reliable.
+        # The UI shows the value with that caveat.
+        if not any(self.capable(l) for l in self.c._up_links()):
+            return None, "no AP with the OEPL1 bridge (AP firmware 0305 or later) is connected"
+        return b, None
+
+    def migrate(self, mac):
+        if not self.enabled:
+            raise ValueError("switch on 'Show OEPL1 tags' first")
+        build, why = self.check(mac)
+        if not build:
+            raise ValueError(why)
+        r = self.recs()[mac]
+        with open(self.c.tag_image_path(build), "rb") as f:
+            raw = f.read()
+        blob, fw = migration_image(raw, r["hw"], build, target(r["hw"])[1])
+        iid = self.c._new_image_id()
+        self.blobs[iid] = blob
+        md5 = hashlib.md5(blob).digest()
+        m = r["migration"] = {"state": "offered", "build": build, "fw": "%04x" % fw["version"], "image_id": iid,
+                              "size": len(blob), "ver": md5[:8].hex(), "blocks": (len(blob) + 4095) // 4096,
+                              "blocks_done": 0, "queued": time.time()}
+        self._offer(mac, m)
+        # expect it on OEPL2 even with pairing closed: the APs let a tag they have an entry for ask to join
+        self.c._send_all(0x26, proto.mac_bytes(mac) + b"\x00")  # M_JOIN_SET mode 0 (wait)
+        self.c.event(mac, "OEPL1 tag %s: offering OEPL2 %s %s (%d bytes) at its next check-in" % (
+            mac, build, m["fw"], len(blob)), kind="oepl1")
+        self.c._save()
+        return m
+
+    def _offer(self, mac, m, links=None):
+        msg = proto.mac_bytes(mac) + struct.pack("<II", m["image_id"], m["size"]) + bytes.fromhex(m["ver"])
+        for l in links if links is not None else self.c._up_links():
+            if self.capable(l):
+                l.send(M_OEPL1_OFFER, msg)
+
+    def _withdraw(self, mac):
+        msg = proto.mac_bytes(mac) + struct.pack("<II", 0, 0) + bytes(8)
+        for l in self.c._up_links():
+            if self.capable(l):
+                l.send(M_OEPL1_OFFER, msg)
+
+    def cancel(self, mac, quiet=False):
+        r = self.recs().get(mac)
+        m = (r or {}).get("migration")
+        if not m:
+            raise KeyError(mac)
+        self._withdraw(mac)
+        self.blobs.pop(m.get("image_id"), None)
+        if m["state"] in ("offered", "transferring"):
+            m["state"] = "cancelled"
+        if not quiet:
+            self.c.event(mac, "OEPL1 tag %s: migration cancelled" % mac, kind="oepl1")
+        self.c._save()
+
+    def expecting(self, mac):
+        """A JOIN_REQ from this MAC on OEPL2: one of our migrations? Then it is listed even with pairing closed."""
+        r = self.recs().get(mac)
+        m = (r or {}).get("migration")
+        return r if m and m.get("state") in ("offered", "transferring", "applying") else None
+
+    def joined(self, mac, paired=False):
+        """The tag is on OEPL2 now (asked to join, or checked in with the key it kept): its OEPL1 entry goes."""
+        r = self.recs().pop(mac, None)
+        if r:
+            m = r.get("migration") or {}
+            self.blobs.pop(m.get("image_id"), None)
+            self.c.event(mac, "%s: now running OEPL2%s, %s" % (
+                "migrated from OEPL1" if m else "back from OEPL1", " (%s)" % m["build"] if m else "",
+                "paired with the OEPL2 key it kept" if paired else "waiting to be paired"), kind="oepl1")
+        return r
+
+    # ---- views
+    def view(self):
+        if not self.enabled:
+            return []
+        out = []
+        for r in sorted(self.recs().values(), key=lambda r: -r.get("last_seen", 0)):
+            d = dict(r)
+            build, why = self.check(r["mac"])
+            d["oepl2_build"] = target(r.get("hw"))[0]
+            d["can_migrate"] = bool(build)
+            d["why_not"] = why
+            if "hw" in r:
+                d["hw_name"] = HW.get(r["hw"], "%02x" % r["hw"])
+            d["why_short"] = None if not why else "no OEPL2 build for this board" if "no OEPL2 build" in why else \
+                "waiting for a full check-in" if "full check-in" in why else why
+            out.append(d)
+        return out

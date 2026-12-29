@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
+// Access points: status, connection path, rename, move, RF switch, add (USB provisioning or by path), remove.
+// Also the read-only list of legacy OEPL1 tags the APs have heard.
+import { del, get, patch, post } from "./api.js";
+import { confirmDialog, formDialog, modal } from "./dialogs.js";
+import { S } from "./store.js";
+import { $, agoSpan, badge, esc, fromHTML, icon, keyed, setHTML, toast } from "./util.js";
+import { bindSummary, summaryHTML } from "./summary.js";
+import { apFirmwareDialog, flashPanel, libraryDialog, otaHTML } from "./apfw.js";
+
+const TX_STEPS = [20, 15, 10, 5, 0, -5, -10, -15, -20, -24];
+function txHTML(a) {
+  const v = a.tx_power ?? 10, steps = TX_STEPS.includes(v) ? TX_STEPS : [...TX_STEPS, v].sort((x, y) => y - x);
+  const applied = a.tx_power_applied != null && a.tx_power_applied !== v ? ` <span class="muted small" title="What the radio applied">(${a.tx_power_applied})</span>` : "";
+  return `<select class="input small" data-act="txp" title="The AP's transmit power. Lower it to make tags prefer another AP, or to test range. The radio rounds to what it supports.${a.tx_power_runtime ? "" : " This AP firmware applies it with a new session (a short reconnect)."}">
+    ${steps.map(s => `<option value="${s}" ${s === v ? "selected" : ""}>${s > 0 ? "+" : ""}${s} dBm${s === 10 ? " (default)" : ""}</option>`).join("")}</select>${applied}`;
+}
+
+function apHTML(a) {
+  const status = !a.up ? badge("offline", "offline") : a.rf_enabled ? badge("online", "online") : badge("rfoff", "RF off");
+  return `<div class="apcard" data-mac="${esc(a.mac)}">
+    <div class="ttl"><b title="${esc(a.name)}">${esc(a.name)}</b>${a.on_trial ? badge("trial", "on trial") : ""}${status}</div>
+    <div class="mono muted">${esc(a.mac)} · ${esc(a.chip || "?")} · fw ${esc(a.fw || "?")}</div>
+    <div class="path"><span class="kind">${a.link === "tcp" ? "TCP" : "serial"}</span><span title="${esc(a.target)}">${esc(a.path)}</span></div>
+    <div class="facts">
+      <div><span>Channel</span>${a.channel ?? "–"}</div>
+      <div><span>Clients</span><button class="linkish" data-act="clients" title="Show its tags">${a.clients} tag${a.clients === 1 ? "" : "s"}</button></div>
+      <div><span>Link RTT</span>${a.up && a.rtt_ms != null ? a.rtt_ms + " ms" : "–"}</div>
+      <div><span>Tag keys</span>${a.max_tags ? `${a.keys} / ${a.max_tags}` : a.keys}</div>
+      <div><span>Image cache</span>${a.chunk_cache_kb ? a.chunk_cache_kb + " KB" : "–"}</div>
+      <div><span>Free memory</span>${a.free_heap ? Math.round(a.free_heap / 1024) + " KB" : "–"}</div>
+      <div><span>TX power</span>${txHTML(a)}</div>
+    </div>
+    ${otaHTML(a)}
+    ${!a.up && a.error ? `<div class="err">${esc(a.error)}</div>` : ""}
+    <div class="row">
+      <label class="switch" title="Switch the AP's radio off: it stops answering tags at once, and they move to another AP.">
+        <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>
+      <span class="spacer"></span>
+      <button class="btn small" data-act="firmware" ${a.up ? "" : "disabled"}>Firmware…</button>
+      <button class="btn small" data-act="rename">Rename</button>
+      <button class="btn small" data-act="move">Change path</button>
+      <button class="btn small danger" data-act="remove">Remove</button>
+    </div></div>`;
+}
+
+function legacyHTML(r) {
+  return `<tr><td data-l="MAC" class="mono">${esc(r.mac)}</td><td data-l="Board">${esc(r.hw_name || "?")}</td>
+    <td data-l="Firmware" class="mono">${r.fw != null ? Number(r.fw).toString(16).padStart(4, "0") : "–"}</td>
+    <td data-l="Battery">${r.battery_mv ? (r.battery_mv / 1000).toFixed(2) + " V" : "–"}</td>
+    <td data-l="Channel">${r.channel ?? "–"}</td><td data-l="AP">${esc((S.aps.get(r.ap) || {}).name || (r.ap || "").slice(-4))}</td>
+    <td data-l="RSSI">${r.rssi ?? "–"} dBm</td><td data-l="Last seen">${agoSpan(r.last_seen)}</td></tr>`;
+}
+
+export function mount(el, ctx) {
+  el.innerHTML = `<div class="summary" id="sum"></div>
+    <div class="toolbar"><button class="btn primary" id="addAp">${icon("plus")}Add access point</button>
+      <button class="btn" id="fwLib">Firmware library</button>
+      <span class="small muted">Each AP gets its own channel. Tags pick the AP with the best signal both ways.</span></div>
+    <div class="apgrid" id="apgrid"></div>
+    <div class="panel" id="legacyPanel"><header><h3>Legacy OEPL1 tags heard</h3><span class="small muted">read-only: the APs listen to OEPL1 tags but never answer them</span></header>
+      <div class="body flush" id="legacy"></div></div>`;
+  bindSummary($("#sum", el), ctx.go);
+  $("#addAp", el).addEventListener("click", addDialog);
+  $("#fwLib", el).addEventListener("click", libraryDialog);
+  const grid = $("#apgrid", el);
+  grid.addEventListener("click", e => onAct(e, ctx));
+  grid.addEventListener("change", e => onAct(e, ctx));
+}
+
+async function onAct(e, ctx) {
+  const a = e.target.closest("[data-act]");
+  if (!a) return;
+  const card = a.closest("[data-mac]");
+  const mac = card.dataset.mac, ap = S.aps.get(mac);
+  const act = a.dataset.act;
+  if (e.type === "click" && (act === "rf" || act === "txp")) return;
+  if (e.type === "change" && act !== "rf" && act !== "txp") return;
+  try {
+    if (act === "clients") ctx.go("tags", { ap: mac, view: "list" });
+    else if (act === "firmware") apFirmwareDialog(mac);
+    else if (act === "txp") {
+      await patch("/api/aps/" + mac, { tx_power: +a.value });
+      toast(ap.name + ": TX power " + a.value + " dBm");
+    } else if (act === "rf") {
+      const on = a.checked;
+      if (!on && !(await confirmDialog("Switch off the radio of " + ap.name + "?", "The AP stops answering tags at once. Its tags move to another AP (if there is one in range) after a few missed check-ins.", "Switch off", true))) { a.checked = true; return; }
+      await patch("/api/aps/" + mac, { rf_enabled: on });
+      toast(ap.name + ": radio " + (on ? "on" : "off"));
+    } else if (act === "rename") {
+      const v = await formDialog("Rename " + ap.name, [{ name: "alias", label: "Name", value: ap.alias || ap.name }]);
+      if (v) { await patch("/api/aps/" + mac, { alias: v.alias }); toast("Renamed."); }
+    } else if (act === "move") {
+      const v = await formDialog("Connection path of " + ap.name, [{ name: "target", label: "Serial device or socket://host:port", value: ap.path, mono: true,
+        hint: "E.g. /dev/serial/by-id/… for USB, or socket://192.168.1.20:4732 for a TCP-to-UART bridge. The AP keeps its link key." }], "Reconnect");
+      if (v) { await patch("/api/aps/" + mac, { target: v.target }); toast("Reconnecting on the new path."); }
+    } else if (act === "remove") {
+      if (await confirmDialog("Remove " + ap.name + "?", "The coordinator stops using it; its tags look for another AP.", "Remove", true)) {
+        await del("/api/aps/" + mac);
+        toast("Removed.");
+      }
+    }
+  } catch (err) { toast(err.message, "error"); }
+}
+
+function addDialog() {
+  const body = fromHTML(`<div class="stack">
+    <div class="seg" id="addMode"><button data-m="usb" class="on">USB (set up)</button><button data-m="manual">By path</button><button data-m="flash">Flash a device</button></div>
+    <div id="addFlash" hidden><p class="small muted" style="margin-top:0">A fresh ESP32-C6/H2 (or one with other firmware) on USB: write the OEPL2 AP firmware to it, then it is set up as an access point.
+      Full images come from local builds, the release sources (Settings) or an upload in the firmware library.</p><div id="flashList" class="small">Looking for USB devices…</div></div>
+    <div id="addUsb"><p class="small muted" style="margin-top:0">Connect an ESP32-C6/H2 running the OEPL2 AP firmware over USB. It gets a new link key and a free channel.</p>
+      <div id="cands" class="small">Looking for USB-attached APs…</div></div>
+    <form id="addManual" class="stack" hidden>
+      <label class="field">Path<input class="input code" name="target" placeholder="/dev/ttyUSB0 or socket://192.168.1.20:4732" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Name<input class="input" name="name" placeholder="living room" autocomplete="off"></label>
+      <label class="field">Link key (32 hex digits)<input class="input code" name="psk" placeholder="leave empty to set up a USB AP with a new key" autocomplete="off" spellcheck="false">
+        <span class="small muted">An AP behind TCP keeps the key it got on USB: paste it here (data/aps.json has it), or set it up on USB first and then change its path.</span></label>
+      <div class="row end"><button class="btn primary" type="submit">Add</button></div>
+    </form></div>`);
+  let stopFlash = null;
+  const d = modal({ title: "Add an access point", body, wide: true, onClose: () => stopFlash && stopFlash() });
+  $("#addMode", d).addEventListener("click", e => {
+    const b = e.target.closest("[data-m]");
+    if (!b) return;
+    for (const x of $("#addMode", d).children) x.classList.toggle("on", x === b);
+    $("#addUsb", d).hidden = b.dataset.m !== "usb";
+    $("#addManual", d).hidden = b.dataset.m !== "manual";
+    $("#addFlash", d).hidden = b.dataset.m !== "flash";
+    if (b.dataset.m === "flash" && !stopFlash) stopFlash = flashPanel($("#flashList", d));
+  });
+  $("#addManual", d).addEventListener("submit", async e => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = f.querySelector("button");
+    btn.disabled = true;
+    try {
+      const el = n => f.elements.namedItem(n).value.trim();  // (f.target / f.name are the form's own attributes)
+      const r = await post("/api/aps", { target: el("target"), name: el("name"), psk: el("psk") });
+      toast(`AP ${r.mac} added on channel ${r.channel}.`);
+      d.close();
+    } catch (err) { toast(err.message, "error"); btn.disabled = false; }
+  });
+  get("/api/aps/candidates").then(list => {
+    const c = $("#cands", d);
+    if (!c) return;
+    if (!list.length) { c.textContent = "No unregistered AP found on USB."; return; }
+    c.innerHTML = list.map((x, i) => x.error
+      ? `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="mono">${esc(x.port.split("/").pop())}</span><span class="muted">${esc(x.error)}</span></div>`
+      : `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)"><span><b>${esc(x.chip)}</b> <span class="mono">${esc(x.mac)}</span>${x.registered ? " (known: gets a new key)" : ""}<br><span class="mono muted">${esc(x.port.split("/").pop())}</span></span>
+          <span class="spacer"></span><input class="input" style="width:120px" placeholder="name" data-name="${i}"><button class="btn primary small" data-add="${i}">Add</button></div>`).join("");
+    c.addEventListener("click", async e => {
+      const b = e.target.closest("[data-add]");
+      if (!b) return;
+      const x = list[+b.dataset.add];
+      b.disabled = true;
+      try {
+        const r = await post("/api/aps", { port: x.port, name: c.querySelector(`[data-name="${b.dataset.add}"]`).value });
+        toast(`AP ${r.mac} added on channel ${r.channel}.`);
+        d.close();
+      } catch (err) { toast(err.message, "error"); b.disabled = false; }
+    });
+  }).catch(e => { const c = $("#cands", d); if (c) c.textContent = e.message; });
+}
+
+export function update(ctx) {
+  const grid = $("#apgrid");
+  if (!grid) return;
+  setHTML($("#sum"), summaryHTML());
+  const q = ctx.q;
+  const aps = [...S.aps.values()].filter(a => !q || [a.name, a.mac, a.path, a.chip].some(v => v && v.toLowerCase().includes(q)));
+  keyed(grid, aps, a => a.mac, apHTML);
+  if (!aps.length) grid.innerHTML = `<div class="panel empty" style="grid-column:1/-1">${S.aps.size ? "No access points match." : "No access points yet: plug one in over USB and click <b>Add access point</b>."}</div>`;
+  const leg = S.oepl1 || [];
+  $("#legacyPanel").hidden = !leg.length;
+  if (leg.length) {
+    let tb = $("#legacy tbody");
+    if (!tb) {
+      $("#legacy").innerHTML = `<table class="list"><thead><tr><th>MAC</th><th>Board</th><th>Firmware</th><th>Battery</th><th>Channel</th><th>AP</th><th>RSSI</th><th>Last seen</th></tr></thead><tbody></tbody></table>`;
+      tb = $("#legacy tbody");
+    }
+    keyed(tb, leg, r => r.mac, legacyHTML);
+  }
+}

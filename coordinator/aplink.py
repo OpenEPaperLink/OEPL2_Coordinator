@@ -1,0 +1,454 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
+"""Coordinator <-> AP link (OEPL2_Protocol spec/12-ap-link.md): SLIP frames over TCP or USB serial,
+PSK-authenticated AES-CCM records, reconnects, keepalive. Also USB provisioning and UDP discovery."""
+import logging
+import os
+import queue
+import socket
+import struct
+import threading
+import time
+
+import serial
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
+log = logging.getLogger("aplink")
+
+TCP_PORT, UDP_PORT = 4732, 4733
+L_HELLO, L_CONFIG_SET, L_CONFIG_GET, L_SEALED = 0x01, 0x02, 0x03, 0x10
+L_HELLO_AP, L_CONFIG_OK, L_CONFIG_INFO, L_ERROR = 0x81, 0x82, 0x83, 0x8F
+M_SESSION, M_TAG_SET, M_TAG_DEL, M_CMD_SET, M_IMG_PUT, M_IMG_DEL, M_JOIN_SET, M_PING, M_COEX, M_PACE, M_RF_ENABLE, \
+    M_JOIN_OPEN, M_IMG_INFO, M_OTA_BEGIN, M_OTA_DATA, M_OTA_END, M_STATS = range(0x20, 0x31)
+E_AP_READY, E_JOIN, E_CHECKIN, E_BLOCK, E_HEARD, E_IMG_MISSING, E_NEED_SESSION, E_PONG, E_LOG, E_AUTHFAIL, \
+    E_DISCOVER, E_ASSOC, E_OEPL1, E_OTA, E_BLOCK_NEED, E_TAG_EVICTED, E_STATS = range(0xA0, 0xB1)
+M_TX_POWER = 0x34                     # AP fw 0308: TX power at runtime
+E_TXPOWER = 0xB3                      # AP fw 0308: TX power applied
+AP_FW_ON_DEMAND = 0x0303  # AP fw from which images are fetched chunk by chunk (M_IMG_INFO, E_BLOCK_NEED)
+AP_FW_TXPOWER = 0x0308    # AP fw with M_TX_POWER
+TX_POWER_DEFAULT, TX_POWER_MIN, TX_POWER_MAX = 10, -24, 20  # dBm; the ESP32-C6/H2 802.15.4 radio's range
+STATS_FIELDS = ("block_reqs", "served", "deferred", "waits", "pend_served", "need_sent", "chunk_in", "chunk_evict",
+                "tag_evict", "key_ask")
+CHIPS = {6: "ESP32-C6", 2: "ESP32-H2"}
+EVENT_NAMES = {E_AP_READY: "AP_READY", E_JOIN: "JOIN", E_CHECKIN: "CHECKIN", E_BLOCK: "BLOCK", E_HEARD: "HEARD",
+               E_IMG_MISSING: "IMG_MISSING", E_NEED_SESSION: "NEED_SESSION", E_PONG: "PONG", E_LOG: "LOG",
+               E_AUTHFAIL: "AUTHFAIL", E_DISCOVER: "DISCOVER", E_OEPL1: "OEPL1", E_OTA: "OTA", E_BLOCK_NEED: "BLOCK_NEED",
+               E_TAG_EVICTED: "TAG_EVICTED", E_STATS: "STATS", E_TXPOWER: "TXPOWER"}
+
+
+def parse_stats(p):
+    """E_STATS payload -> dict (counters since the previous M_STATS)."""
+    if len(p) < 50:
+        return {}
+    d = dict(zip(STATS_FIELDS, struct.unpack("<10I", p[:40])))
+    d["tags"], d["max_tags"], d["chunks_used"] = struct.unpack("<HHH", p[40:46])
+    d["free_heap"] = struct.unpack("<I", p[46:50])[0]
+    if len(p) >= 54:  # AP fw >= 030A: link frames it had to drop (bad CRC, overflow): lost chunks show up here
+        d["link_bad"] = struct.unpack("<I", p[50:54])[0]
+    return d
+
+
+def crc16(data):
+    c = 0xFFFF
+    for b in data:
+        c ^= b << 8
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+    return c
+
+
+def slip(cmd, payload):
+    raw = bytes([cmd]) + payload
+    raw += struct.pack("<H", crc16(raw))
+    return b"\xc0" + raw.replace(b"\xdb", b"\xdb\xdd").replace(b"\xc0", b"\xdb\xdc") + b"\xc0"
+
+
+class Deslip:
+    def __init__(self):
+        self.buf, self.esc = bytearray(), False
+
+    def feed(self, data):
+        out = []
+        for b in data:
+            if b == 0xC0:
+                if len(self.buf) >= 3 and crc16(self.buf[:-2]) == struct.unpack("<H", self.buf[-2:])[0]:
+                    out.append(bytes(self.buf[:-2]))
+                self.buf, self.esc = bytearray(), False
+            elif self.esc:
+                self.buf.append(0xC0 if b == 0xDC else 0xDB if b == 0xDD else b)
+                self.esc = False
+            elif b == 0xDB:
+                self.esc = True
+            elif len(self.buf) < 4096:
+                self.buf.append(b)
+        return out
+
+
+def cbc_mac(key, msg):
+    e = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+    x = bytes(16)
+    msg = msg + bytes(-len(msg) % 16)
+    for o in range(0, len(msg), 16):
+        x = e.update(bytes(a ^ b for a, b in zip(x, msg[o:o + 16])))
+    return x
+
+
+# ---- transports ---------------------------------------------------------------------------------------------------
+class TcpStream:
+    def __init__(self, host, port=TCP_PORT):
+        self.s = socket.create_connection((host, port), timeout=5)
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.s.settimeout(0.5)
+
+    def read(self):
+        try:
+            d = self.s.recv(4096)
+        except socket.timeout:
+            return b""
+        if not d:
+            raise ConnectionError("AP closed the connection")
+        return d
+
+    def write(self, b):
+        self.s.sendall(b)
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+
+class SerialStream:
+    def __init__(self, path):
+        self.s = serial.Serial(path, 115200, timeout=0.5)
+
+    def read(self):
+        d = self.s.read(1)
+        if d and self.s.in_waiting:
+            d += self.s.read(self.s.in_waiting)
+        return d
+
+    def write(self, b):
+        self.s.write(b)
+
+    def close(self):
+        self.s.close()
+
+
+def parse_target(target):
+    """Normalise an AP target: 'serial:/dev/..', a bare '/dev/..' path, 'tcp://host[:port]' or 'socket://host[:port]'.
+    Returns (kind, value): ('serial', path) or ('tcp', (host, port)). Raises ValueError otherwise."""
+    t = (target or "").strip()
+    for pre in ("tcp://", "socket://"):
+        if t.startswith(pre):
+            rest = t[len(pre):].rstrip("/")
+            host, port = (rest.rsplit(":", 1) if ":" in rest else (rest, ""))
+            host = host.strip("[]")
+            if not host:
+                raise ValueError("no host in %r" % target)
+            try:
+                p = int(port) if port else TCP_PORT
+            except ValueError:
+                raise ValueError("bad port in %r" % target) from None
+            if not 0 < p < 65536:
+                raise ValueError("bad port in %r" % target)
+            return "tcp", (host, p)
+    if t.startswith("serial:"):
+        t = t[7:]
+    if t.startswith("/dev/") and len(t) > 5 and "\0" not in t:
+        return "serial", t
+    raise ValueError("target must be a serial device (/dev/...), socket://host:port or tcp://host:port")
+
+
+def normalize_target(target):
+    kind, v = parse_target(target)
+    return "serial:" + v if kind == "serial" else "socket://%s:%d" % v
+
+
+def describe_target(target):
+    """Human form for the UI: the device path, or socket://host:port."""
+    try:
+        kind, v = parse_target(target)
+    except ValueError:
+        return target
+    return {"kind": kind, "path": v if kind == "serial" else "socket://%s:%d" % v}
+
+
+def open_stream(target):
+    kind, v = parse_target(target)
+    if kind == "tcp":
+        return TcpStream(*v)
+    return SerialStream(v)
+
+
+def probe_hello(target, timeout=4):
+    """Open a target and send HELLO: the plain HELLO_AP tells the AP's MAC (OTA order) and fw, no key needed."""
+    s = open_stream(target)
+    d = Deslip()
+    try:
+        s.write(slip(L_HELLO, bytes([2]) + os.urandom(16)))
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            for f in d.feed(s.read()):
+                if f[0] == L_ERROR:
+                    raise ConnectionError("AP: %s" % f[1:].decode(errors="replace"))
+                if f[0] == L_HELLO_AP and len(f) >= 28:
+                    return {"mac": f[2:10], "fw": struct.unpack("<H", f[26:28])[0]}
+    finally:
+        s.close()
+    raise TimeoutError("no answer from %s (not an OEPL2 AP?)" % target)
+
+
+# ---- the link -----------------------------------------------------------------------------------------------------
+class APLink(threading.Thread):
+    """One AP. on_ready(link) after SESSION/AP_READY, on_event(link, type, payload), on_down(link)."""
+
+    def __init__(self, target, psk, net_id, session_alloc, on_ready, on_event, on_down, channel=20, txpower=10):
+        super().__init__(daemon=True)
+        self.target, self.psk, self.net_id = target, psk, net_id
+        self.session_alloc, self.on_ready, self.on_event, self.on_down = session_alloc, on_ready, on_event, on_down
+        self.channel, self.txpower = channel, txpower
+        self.mac = None
+        self.fw = None
+        self.up = False
+        self.rtt_ms = None
+        self.stream = None
+        self._lock = threading.Lock()
+        self._stop = False
+        self._drop = False
+        self.last_error = None
+        self.chip = None
+        self.max_tags = None   # AP fw 0303+: tag table size, chunk cache, free memory, firmware on trial
+        self.chunks = None
+        self.free_heap = None
+        self.on_trial = False
+        self.tx_applied = None  # AP fw 0308: dBm the radio applied (E_TXPOWER)
+        self.marker = None     # "OEPL2-AP/<chip>/<link>/<version>" of the running firmware
+        self.ota_q = queue.Queue()  # E_OTA answers while an update runs
+        self.ota_busy = False
+        self.ready_count = 0   # AP_READYs seen: tells a reboot (new session) apart from the old one
+
+    def stop(self):
+        self._stop = True
+        if self.stream:
+            self.stream.close()
+
+    def reconnect(self, delay=0.0):
+        """Drop the connection now (after delay); the run loop opens it again."""
+        def go():
+            time.sleep(delay)
+            self._drop = True
+        threading.Thread(target=go, daemon=True).start()
+
+    def _seal(self, msg):
+        ctr = self.tx_ctr
+        self.tx_ctr += 1
+        hdr = struct.pack("<I", ctr)
+        ct = AESCCM(self.k_c2a, tag_length=8).encrypt(b"\x01" + hdr + bytes(8), msg, bytes([L_SEALED]) + hdr)
+        return slip(L_SEALED, hdr + ct)
+
+    def send(self, msg_type, payload=b""):
+        with self._lock:
+            if not self.up and msg_type != M_SESSION:
+                return False
+            try:
+                self.stream.write(self._seal(bytes([msg_type]) + payload))
+                return True
+            except OSError as e:
+                self.last_error = str(e)
+                return False
+
+    def _handshake(self, deslip):
+        nc = os.urandom(16)
+        self.stream.write(slip(L_HELLO, bytes([2]) + nc))
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            for f in deslip.feed(self.stream.read()):
+                if f[0] == L_ERROR:
+                    raise ConnectionError("AP: %s" % f[1:].decode(errors="replace"))
+                if f[0] == L_HELLO_AP and len(f) >= 28:
+                    self.mac, ns, self.fw = f[2:10], f[10:26], struct.unpack("<H", f[26:28])[0]
+                    self.k_c2a = cbc_mac(self.psk, b"OEPL2-LINK-C2A\0\0" + nc + ns)
+                    self.k_a2c = cbc_mac(self.psk, b"OEPL2-LINK-A2C\0\0" + nc + ns)
+                    self.tx_ctr, self.rx_ctr = 0, -1
+                    return
+        raise TimeoutError("no HELLO_AP")
+
+    def _open(self, f):
+        hdr = f[1:5]
+        ctr = struct.unpack("<I", hdr)[0]
+        if ctr <= self.rx_ctr:
+            return None
+        try:
+            m = AESCCM(self.k_a2c, tag_length=8).decrypt(b"\x02" + hdr + bytes(8), f[5:], bytes([L_SEALED]) + hdr)
+        except InvalidTag:
+            return None
+        self.rx_ctr = ctr
+        return m
+
+    def new_session(self):
+        s = self.session_alloc(self.mac)
+        self.send(M_SESSION, struct.pack("<H", s) + self.net_id + struct.pack("<BHb", self.channel, 0x4F32, self.txpower))
+        return s
+
+    def _ota_wait(self, timeout):
+        try:
+            r = self.ota_q.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError("the AP did not answer") from None
+        st, off = r[0], struct.unpack("<I", r[1:5])[0]
+        text = r[5:].decode(errors="replace")
+        if st >= 2:
+            raise RuntimeError(text or "AP refused the update (status %d)" % st)
+        return st, off, text
+
+    def upload_firmware(self, blob, progress=None, reboot=True, chunk=1024):
+        """AP firmware update over this link (AP fw 0303+, apota.c). Blocks; progress(sent, total). Returns the AP's
+        final message. The AP checks chip and link type itself and boots the new image on trial."""
+        if not self.up:
+            raise ConnectionError("the AP is not connected")
+        if self.ota_busy:
+            raise RuntimeError("an update of this AP is already running")
+        self.ota_busy = True
+        try:
+            while not self.ota_q.empty():
+                self.ota_q.get_nowait()
+            self.send(M_OTA_BEGIN, struct.pack("<I", len(blob)))
+            self._ota_wait(15)
+            off, resent = 0, 0
+            while off < len(blob):
+                self.send(M_OTA_DATA, struct.pack("<I", off) + blob[off:off + chunk])
+                try:
+                    st, got, _ = self._ota_wait(10)
+                except TimeoutError:
+                    resent += 1
+                    if resent > 5:
+                        raise
+                    continue
+                if got != off + len(blob[off:off + chunk]):
+                    resent += 1  # the AP tells us where it is: carry on from there
+                    if resent > 20:
+                        raise RuntimeError("the transfer keeps losing its place (at %d)" % got)
+                off = got
+                if progress:
+                    progress(off, len(blob))
+            self.send(M_OTA_END, b"\x01" if reboot else b"\x00")
+            while True:
+                st, _, text = self._ota_wait(60)  # the AP reads the image back and verifies it
+                if st == 1:
+                    if reboot:
+                        self.reconnect(delay=1.5)  # USB stays open across the AP's reboot: don't wait for silence
+                    return text
+        finally:
+            self.ota_busy = False
+
+    def run(self):
+        backoff = 1
+        while not self._stop:
+            deslip = Deslip()
+            try:
+                self.stream = open_stream(self.target)
+                self._handshake(deslip)
+                session = self.new_session()
+                ready_by = time.monotonic() + 5
+                last_ping = time.monotonic()
+                last_rx = time.monotonic()
+                while not self._stop:
+                    for f in deslip.feed(self.stream.read()):
+                        if f[0] != L_SEALED:
+                            continue
+                        m = self._open(f)
+                        if m is None:
+                            continue
+                        last_rx = time.monotonic()
+                        if m[0] == E_AP_READY:
+                            if len(m) >= 15:
+                                self.chip = CHIPS.get(m[13], "?")
+                            if len(m) >= 16:
+                                self.on_trial = m[15] == 1
+                            if len(m) >= 26:
+                                self.max_tags, self.chunks, self.free_heap = struct.unpack("<HHI", m[16:24])
+                            if len(m) > 26:
+                                self.marker = m[26:].split(b"\0")[0].decode(errors="replace")
+                            self.up = True
+                            self.ready_count += 1
+                            backoff = 1
+                            log.info("AP %s up (session %d, fw %04x)", self.mac[::-1].hex(), session, self.fw)
+                            self.on_ready(self)
+                        elif m[0] == E_PONG:
+                            self.rtt_ms = ((int(time.monotonic() * 1000) - struct.unpack("<I", m[1:5])[0]) & 0xFFFFFFFF)
+                        elif m[0] == E_NEED_SESSION:
+                            session = self.new_session()
+                        elif m[0] == E_OTA:
+                            self.ota_q.put(m[1:])
+                        else:
+                            self.on_event(self, m[0], m[1:])
+                    now = time.monotonic()
+                    if not self.up and now > ready_by:
+                        raise ConnectionError("no AP_READY (wrong PSK?)")
+                    if self.up and now - last_ping > 5:
+                        last_ping = now
+                        self.send(M_PING, struct.pack("<I", int(now * 1000) & 0xFFFFFFFF))
+                    if now - last_rx > 20:
+                        raise ConnectionError("AP silent for 20 s")
+                    if self._drop:
+                        self._drop = False
+                        raise ConnectionError("reconnecting (AP rebooting)")
+            except Exception as e:  # noqa: BLE001 - any failure: drop and reconnect
+                self.last_error = str(e)
+                if self.up:
+                    log.warning("AP %s down: %s", self.target, e)
+                else:
+                    log.debug("AP %s: %s", self.target, e)
+            was_up = self.up
+            self.up = False
+            if self.stream:
+                self.stream.close()
+            if was_up:
+                self.on_down(self)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+
+
+# ---- provisioning over USB (plain frames, accepted on USB only) --------------------------------------------------
+def _usb_request(path, cmd, payload, rsp, timeout=3):
+    s = SerialStream(path)
+    d = Deslip()
+    try:
+        s.write(slip(cmd, payload))
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            for f in d.feed(s.read()):
+                if f[0] == rsp:
+                    return f[1:]
+    finally:
+        s.close()
+    raise TimeoutError("AP did not answer on %s" % path)
+
+
+def usb_config_set(path, psk=None, name=None):
+    tlv = b""
+    for t, v in ((4, name),):
+        if v is not None:
+            v = v.encode()
+            tlv += bytes([t, len(v)]) + v
+    if psk is not None:
+        tlv += bytes([3, 16]) + psk
+    r = _usb_request(path, L_CONFIG_SET, tlv, L_CONFIG_OK)
+    return {"mac": r[:8], "ok": r[8] == 0}
+
+
+def usb_config_get(path, timeout=3):
+    r = _usb_request(path, L_CONFIG_GET, b"", L_CONFIG_INFO, timeout)
+    fw = struct.unpack("<H", r[14:16])[0] if len(r) >= 16 else None
+    chip = CHIPS.get(r[16], "?") if len(r) >= 17 else None
+    return {"mac": r[:8], "has_psk": bool(r[8]), "fw": fw, "chip": chip}
+
+
+def usb_ports():
+    """Serial ports that look like ESP32 USB serial/JTAG units (C6, H2, ...)."""
+    import glob
+    return sorted(glob.glob("/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*"))
