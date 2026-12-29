@@ -1346,7 +1346,7 @@ class Coordinator:
             if "hw" in r:
                 b, _ = oepl1.target(r["hw"])
                 if b:
-                    wanted.add(b)
+                    wanted.add(oepl1.marker_build(b))
         return wanted, own
 
     def _fw_auto_check(self, now):
@@ -1433,7 +1433,7 @@ class Coordinator:
 
     def tag_image_path(self, build):
         """The OEPL2 image for a build: the newest in the library, else a local build (oepl1.build_path), or None."""
-        e = self.tagfw.newest(build)
+        e = self.tagfw.newest(oepl1.marker_build(build))
         if e:
             return e["path"]
         p = oepl1.build_path(build, self.datadir)

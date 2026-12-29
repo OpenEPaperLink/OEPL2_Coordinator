@@ -118,3 +118,21 @@ class TestBridge(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMarkerNames(unittest.TestCase):
+    """The 1.54" build's marker name differs from its Makefile name (HW_STRING "16SSDVAR_152BWR")."""
+    def image(self, marker):
+        blob = bytearray(b"\x02\x00\x10" + b"\x00" * 4096)
+        m = ("OEPL2-FW/%s/0x001E\0" % marker).encode()
+        blob[300:300 + len(m)] = m
+        return bytes(blob)
+
+    def test_154_migrates(self):
+        b, chip = oepl1.target(0x00)
+        self.assertEqual(oepl1.marker_build(b), "16SSDVAR_152BWR")
+        img, fw = oepl1.migration_image(self.image("16SSDVAR_152BWR"), 0x00, b, chip)
+        self.assertEqual(fw["build"], "16SSDVAR_152BWR")
+        with self.assertRaises(ValueError):
+            oepl1.migration_image(self.image("M2_ZBS_29_SSDVAR_BWR"), 0x00, b, chip)
+        self.assertEqual(oepl1.marker_build("M2_ZBS_29_SSDVAR_BWR"), "M2_ZBS_29_SSDVAR_BWR")

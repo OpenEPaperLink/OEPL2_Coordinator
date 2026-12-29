@@ -39,6 +39,13 @@ BUILDS = {0x00: "M2_ZBS_16_SSDVAR_152_BWR", 0x01: "M2_ZBS_29_SSDVAR_BWR", 0x02: 
 # Solum M3 (nRF52811): one OEPL2 build for every M3 size (the tag reads its type from the UICR). Only types tested
 # on a display are listed; the M3 firmware knows more (2F tested; 31 at the nRF session's request)
 NRF_BUILDS = {0x2F: "M3_UNIVERSAL", 0x31: "M3_UNIVERSAL"}
+# the name a build carries in its image marker and identify TLV 0B (the board's HW_STRING), where it differs from the
+# Makefile's BUILD name: release files and the firmware library go by the marker name
+MARKER_NAMES = {"M2_ZBS_16_SSDVAR_152_BWR": "16SSDVAR_152BWR"}
+
+
+def marker_build(build):
+    return MARKER_NAMES.get(build, build)
 MAGIC_BASE = 0xDEADD0D0BEEFCAFE
 MAGIC_AT = 0x8B
 WAKE_FW_REFUSED = 0xE0  # the tag refused the image (board magic): the OEPL1 "failed update" wake reason
@@ -75,7 +82,7 @@ def target(hw):
 def migration_image(raw, hw, build, chip):
     """(image to send, parsed marker). ZBS243: patched with the board magic; nrf52811: checked, sent as it is."""
     fw = proto.parse_fw(raw, chip)
-    if fw["build"] != build:
+    if fw["build"] != marker_build(build):
         raise ValueError("the image for %s says it is %s" % (build, fw["build"]))
     return (patch_image(raw, hw) if chip == "zbs243" else raw), fw
 
