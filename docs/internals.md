@@ -123,7 +123,9 @@ uploads, and an offline tag in state 2 shows *Battery empty*. **Temperature** is
 **Firmware.** AP and tag firmware come from the same release sources (Settings). Tag files are downloaded only for
 the builds in use; a paired tag whose build has a newer file shows *Update to …*. A manifest's `requires` is checked
 before sending. A tag's own URL (identify TLV 09) is used for its build only, after the user allowed its domain. An
-optional daily check; nothing installs by itself.
+optional daily check; nothing installs by itself. AP images are ESP32 images (app, or full from 0x0 for USB) or EFR32
+update images (`OEPL2EFR` header with the application's SHA-256, sent whole over the link; never a USB/full offer).
+Updates go over the link in 1 KB records, one at a time, which a TCP-to-UART bridge can take.
 
 **Signal bars** use the weaker direction: ≥ -65 dBm green (4 bars from -55), -65..-78 yellow, < -78 amber.
 

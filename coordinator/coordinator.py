@@ -1309,7 +1309,7 @@ class Coordinator:
         link = self.links.get(mac)
         if not link:
             return None, "unknown AP"
-        chip = {"ESP32-C6": "c6", "ESP32-H2": "h2"}.get(link.chip)
+        chip = {"ESP32-C6": "c6", "ESP32-H2": "h2", "EFR32MG21": "mg21", "EFR32MG24": "mg24"}.get(link.chip)
         if chip and e["chip"] != chip:
             return None, "for %s, this AP is %s" % (e["chip"], chip)
         cur = (link.marker or "").split("/")

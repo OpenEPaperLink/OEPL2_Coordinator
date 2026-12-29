@@ -36,10 +36,46 @@ REPO = os.path.dirname(HERE)
 UA = "oepl2-coordinator"
 
 
+EFR_MAGIC = b"OEPL2EFR"
+EFR_CHIPS = {21: "mg21", 24: "mg24"}           # header chip -> marker chip name
+EFR_LOAD = {21: 0x00006000, 24: 0x08008000}    # where the application is linked
+
+
+def parse_efr(blob):
+    """An EFR32 update image: a 64-byte header "<8sHHII32s12x" (magic, header size, chip, load address, application
+    size, SHA-256 of the application), then the application with its OEPL2-AP marker. The whole file goes to the AP
+    over the link; the AP checks the header again. (-full.gbl / -factory.hex files are for recovery: not handled.)"""
+    if len(blob) < 64:
+        raise ValueError("too short for an EFR32 image")
+    magic, hsize, chip, load, size, sha = struct.unpack_from("<8sHHII32s", blob)
+    if hsize != 64:
+        raise ValueError("EFR32 image header size %d, expected 64" % hsize)
+    name = EFR_CHIPS.get(chip)
+    if not name:
+        raise ValueError("EFR32 image for chip %d: unknown" % chip)
+    if load != EFR_LOAD[chip]:
+        raise ValueError("EFR32 image loads at %08x, %s apps load at %08x" % (load, name, EFR_LOAD[chip]))
+    if size % 4 or size == 0 or len(blob) < 64 + size:
+        raise ValueError("EFR32 image: application size %d does not fit the file (%d bytes)" % (size, len(blob)))
+    app = blob[64:64 + size]
+    if hashlib.sha256(app).digest() != sha:
+        raise ValueError("EFR32 image: the application's SHA-256 does not match its header (damaged file)")
+    m = MARKER.search(app)
+    if not m:
+        raise ValueError("no OEPL2 AP marker in the EFR32 image")
+    mchip, link, ver = (x.decode() for x in m.groups())
+    if mchip != name:
+        raise ValueError("marker says %s, image header says %s" % (mchip, name))
+    return {"kind": "app", "chip": name, "link": link, "version": ver, "app": blob[:64 + size]}
+
+
 def parse(blob):
-    """Bytes -> {"kind", "chip", "link", "version", "app"(bytes)} or raises ValueError."""
+    """Bytes -> {"kind", "chip", "link", "version", "app"(bytes)} or raises ValueError. "app" is what goes to the AP
+    over the link: the ESP32 application, or the whole EFR32 update image."""
+    if blob[:8] == EFR_MAGIC:
+        return parse_efr(blob)
     if len(blob) < 64 or blob[0] != 0xE9:
-        raise ValueError("not an ESP32 image")
+        raise ValueError("not an ESP32 or EFR32 AP image")
     kind, app = "app", blob
     if len(blob) > APP_OFFSET + 64 and blob[0x8000:0x8002] == b"\xaa\x50" and blob[APP_OFFSET] == 0xE9:
         kind, app = "full", blob[APP_OFFSET:].rstrip(b"\xff")
@@ -185,8 +221,8 @@ class Library:
         if u.path.endswith(".json"):
             man = json.loads(self._get(src, "application/json", 1024 * 1024))
             for f in man.get("files") or []:
-                if f.get("kind", "ap") != "ap":
-                    continue  # tag firmware in the same manifest: tagfirmware.py
+                if f.get("kind", "ap") != "ap" or not f["url"].endswith(".bin"):
+                    continue  # tag firmware (tagfirmware.py), and recovery files (.gbl, .hex) the coordinator doesn't use
                 url = urllib.parse.urljoin(src, f["url"])
                 yield os.path.basename(urllib.parse.urlparse(url).path), url, f.get("sha256")
             return
