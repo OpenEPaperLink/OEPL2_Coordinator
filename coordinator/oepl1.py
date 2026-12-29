@@ -38,7 +38,7 @@ BUILDS = {0x00: "M2_ZBS_16_SSDVAR_152_BWR", 0x01: "M2_ZBS_29_SSDVAR_BWR", 0x02: 
           0x03: "M2_ZBS_22_SSDVAR_BWR", 0x04: "M2_ZBS_26_SSDVAR_BWR", 0x12: "M2_ZBS_42_UCVAR_BWR", 0x22: "M2_ZBS_27_UCVAR_BWR"}
 # Solum M3 (nRF52811): one OEPL2 build for every M3 size (the tag reads its type from the UICR). Only types tested
 # on a display are listed; the M3 firmware knows more (2F tested; 31 at the nRF session's request)
-NRF_BUILDS = {0x2F: "M3_UNIVERSAL", 0x31: "M3_UNIVERSAL"}
+NRF_BUILDS = {0x2F: "M3_UNIVERSAL", 0x31: "M3_UNIVERSAL", 0x37: "M3_UNIVERSAL"}  # 37: the 11.6", first migrated 2026-12-29
 # the name a build carries in its image marker and identify TLV 0B (the board's HW_STRING), where it differs from the
 # Makefile's BUILD name: release files and the firmware library go by the marker name
 MARKER_NAMES = {"M2_ZBS_16_SSDVAR_152_BWR": "16SSDVAR_152BWR"}
