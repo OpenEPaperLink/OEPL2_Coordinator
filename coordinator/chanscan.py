@@ -11,6 +11,10 @@ HIST_LEVELS = [-95, -85, -75, -65, -55, -45, -35]  # hist[0] is below -95, hist[
 GROUPS = (("zigbee", "Zigbee-like 802.15.4"), ("thread", "Thread-like 802.15.4"), ("oepl2", "other OEPL2"))
 F_OWN, F_LAST, F_STOPPED = 0x01, 0x02, 0x04
 CLOSE = 0.03  # busy shares within 3 points count as equal: then prefer distance from the other APs
+HISTORY_S = 24 * 3600   # results kept per AP and channel
+HISTORY_MAX = 48
+UNUSABLE_BUSY = 0.8     # busy at least this share in (nearly) every measurement, mostly without 802.15.4 frames:
+UNUSABLE_OTHER = 0.7    # a constant signal (an interferer, a harmonic of a clock): the channel is marked unusable
 
 
 def parse(p):
@@ -43,10 +47,46 @@ def derive(r):
     return r
 
 
-def recommend(results, ap_channels, mac):
-    """The channel to use for AP mac: {"channel", "why", "ranked": [...]}, or None without results for any choosable
-    channel. ap_channels: {ap mac: channel} of all APs (this one included)."""
+def remember(hist, results, now):
+    """Add a scan's results to an AP's history {channel: [{t, busy, fps, other}]}, dropping what is too old."""
+    for c, r in results.items():
+        h = hist.setdefault(str(c), [])
+        h.append({"t": round(now), "busy": r["busy_share"], "fps": r["frames_per_s"], "other": r["share"]["other"]})
+        del h[:-HISTORY_MAX]
+    for c in list(hist):
+        hist[c] = [e for e in hist[c] if now - e["t"] <= HISTORY_S]
+        if not hist[c]:
+            del hist[c]
+    return hist
+
+
+def _p90(vals):
+    v = sorted(vals)
+    return v[min(len(v) - 1, int(0.9 * len(v)))]
+
+
+def summarize(hist):
+    """Per channel over the kept results: {channel: {n, since, busy (90th percentile), worst, fps (90th),
+    unusable}}. Traffic comes and goes over minutes, so a high value says more than the last one."""
+    out = {}
+    for c, h in hist.items():
+        busy = [e["busy"] for e in h]
+        constant = sum(1 for e in h if e["busy"] >= UNUSABLE_BUSY and e["other"] >= UNUSABLE_OTHER)
+        out[int(c)] = {"n": len(h), "since": min(e["t"] for e in h), "busy": round(_p90(busy), 4),
+                       "worst": round(max(busy), 4), "fps": round(_p90([e["fps"] for e in h]), 2),
+                       "unusable": len(h) >= 2 and constant >= 0.9 * len(h)}
+    return out
+
+
+def recommend(results, ap_channels, mac, summary=None):
+    """The channel to use for AP mac: {"channel", "why", "ranked": [...], "unusable": [...]}, or None without results
+    for any choosable channel. ap_channels: {ap mac: channel} of all APs (this one included). With a summary
+    (summarize()) the ranking uses the 90th percentile of the kept results instead of this one scan."""
     others = [c for m, c in ap_channels.items() if m != mac]
+    if summary:  # rank by what the history says; results is then only used for "is it measured"
+        results = {c: {"busy_share": s["busy"], "frames_per_s": s["fps"], "n": s["n"]} for c, s in summary.items()
+                   if not s["unusable"]}
+    unusable = sorted(c for c, s in (summary or {}).items() if s["unusable"] and c in proto.CHANNELS)
     cands = [c for c in proto.CHANNELS if c in results]
     if not cands:
         return None
@@ -60,12 +100,21 @@ def recommend(results, ap_channels, mac):
     free.sort(key=lambda c: (results[c]["busy_share"], results[c]["frames_per_s"]))
     best = free[0]
     close = [c for c in free if results[c]["busy_share"] - results[best]["busy_share"] <= CLOSE]
-    if len(close) > 1:
+    cur = ap_channels.get(mac)
+    if cur in close:
+        best = cur  # about as quiet as the best: staying costs the tags nothing, a move costs them a search
+    elif len(close) > 1:
         best = max(close, key=lambda c: (dist(c), -results[c]["frames_per_s"]))
     r = results[best]
     why = "%d%% busy, %.1f foreign frames per second" % (round(100 * r["busy_share"]), r["frames_per_s"])
+    if r.get("n", 1) > 1:
+        why += " over %d measurements, counting the busier moments" % r["n"]
     if len(close) > 1:
         why += "; about as quiet as %s" % ", ".join(str(c) for c in close if c != best)
-        if others:
+        if best == cur:
+            why += ", so it stays"
+        elif others:
             why += ", and farther from the other APs"
-    return {"channel": best, "why": why, "ranked": free}
+    if unusable:
+        why += "; not usable here: %s (busy nearly all the time)" % ", ".join(map(str, unusable))
+    return {"channel": best, "why": why, "ranked": free, "unusable": unusable}

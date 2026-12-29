@@ -46,6 +46,32 @@ class TestParse(unittest.TestCase):
         rec = chanscan.recommend(res, {"a": 20, "c": 14}, "a")
         self.assertEqual(rec["channel"], 26)  # equally quiet, farther from AP c on 14
         self.assertIsNone(chanscan.recommend({11: res[15]}, {}, "a"))  # only measured channels that can't be chosen
+        # the MG21's case: 15 = 2.7%, 25 = 4.1%, 26 = 5.3%, 20 = 100%, the AP on 15: it stays on 15
+        res = {c: chanscan.parse(ev(c, busy=b)) for c, b in ((15, 11), (25, 16), (26, 21), (20, 400))}
+        rec = chanscan.recommend(res, {"a": 15}, "a")
+        self.assertEqual(rec["channel"], 15)
+        self.assertIn("so it stays", rec["why"])
+
+
+class TestHistory(unittest.TestCase):
+    def test_p90_and_unusable(self):
+        hist, t = {}, 1000.0
+        quiet = chanscan.parse(ev(25, busy=8))
+        loud = chanscan.parse(ev(25, busy=164, thr=(169, 150000)))  # 41%, Thread-like: comes and goes
+        hum = chanscan.parse(ev(20, busy=400))  # always busy, no frames: a constant signal
+        ok15 = chanscan.parse(ev(15, busy=12))
+        for i, r25 in enumerate([loud, quiet, quiet, quiet, quiet]):
+            chanscan.remember(hist, {25: r25, 20: hum, 15: ok15}, t + i)
+        s = chanscan.summarize(hist)
+        self.assertEqual((s[25]["n"], s[25]["worst"]), (5, 0.41))
+        self.assertEqual(s[25]["busy"], 0.41)  # the 90th percentile of 5 is the busiest one
+        self.assertTrue(s[20]["unusable"])
+        self.assertFalse(s[25]["unusable"])
+        rec = chanscan.recommend({}, {"a": 20}, "a", s)
+        self.assertEqual(rec["channel"], 15)  # 25 was quiet in 4 of 5, but its busy moments count
+        self.assertEqual(rec["unusable"], [20])
+        chanscan.remember(hist, {}, t + chanscan.HISTORY_S + 10)  # a day later: all gone
+        self.assertEqual(hist, {})
 
 
 class TestScanWithFakeAP(unittest.TestCase):
@@ -73,10 +99,18 @@ class TestScanWithFakeAP(unittest.TestCase):
         return False
 
     def test_new_ap_measures_and_moves(self):
+        self.c.scan_round_s = 0
         self.c.add_ap_manual(self.target, claim=True)
-        self.assertTrue(self.wait(lambda: (self.c.scans.get(MAC) or {}).get("state") == "done"), self.c.scans)
+
+        def settled():
+            self.c._scan_watch(time.time())
+            s = self.c.scans.get(MAC) or {}
+            return s.get("state") == "done" and not s.get("rounds_left")
+        self.assertTrue(self.wait(settled), self.c.scans)
         v = self.c.scan_view(MAC)
-        self.assertEqual(len(v["results"]), 16)
+        self.assertEqual(len(v["results"]), 4)  # the last round: the usable channels only
+        self.assertEqual(v["history"]["15"]["n"], 4)  # one full measurement and three rounds
+        self.assertEqual(v["history"]["11"]["n"], 1)
         self.assertTrue(v["auto"])
         rec = v["recommendation"]["channel"]
         self.assertIn(rec, (20, 26))  # the fake AP's quiet channels; 15 (Zigbee) and 25 (Thread) are busy

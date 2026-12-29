@@ -90,6 +90,7 @@ class Coordinator:
         self.tagfw = tagfirmware.Library(datadir)
         self.scans = {}             # ap mac -> the last channel measurement (chanscan.py)
         self._scan_on_ready = set()  # newly added APs: measure the channels at their first connection
+        self.scan_round_s = 60       # between a new AP's measurement rounds
         self._started = time.time()
         self.oepl1 = oepl1.Bridge(self)
         if not self.state.get("oepl1_enabled"):
@@ -1759,7 +1760,7 @@ class Coordinator:
     def ap_tag_count(self, mac):
         return sum(1 for t in self.state["tags"].values() if t.get("ap") == mac and t["state"] == "paired")
 
-    def start_scan(self, mac, channels=None, per_channel_ms=None, auto=False):
+    def start_scan(self, mac, channels=None, per_channel_ms=None, auto=False, rounds=None):
         """Ask an AP to measure channels (all 16 by default). With tags the AP keeps them served (20 ms visits,
         1 s apart), so it measures less per channel. auto: choose the quietest channel afterwards (only while the AP
         has no tags and its channel isn't set by hand)."""
@@ -1783,7 +1784,8 @@ class Coordinator:
             expect = len(chans) * (per_channel_ms + visits * gap) / 1000
             self.scans[mac] = {"state": "running", "started": time.time(), "channels": chans, "per_channel_ms":
                                per_channel_ms, "expected_s": round(expect), "auto": auto, "tags": tags,
-                               "results": {}, "recommendation": None, "applied": None}
+                               "results": {}, "recommendation": None, "applied": None,
+                               "rounds_left": (3 if auto and not tags else 0) if rounds is None else rounds}
             self.event(None, "AP %s: measuring %d channels (about %d s)" % (self.ap_name(mac), len(chans), expect),
                        kind="ap")
             return self.scan_view(mac)
@@ -1809,11 +1811,20 @@ class Coordinator:
             s["state"] = "stopped" if r["stopped"] else "done"
             self._scan_done(mac, s)
 
+    def scan_summary(self, mac):
+        return chanscan.summarize((self.state.get("scan_history") or {}).get(mac) or {})
+
     def _scan_done(self, mac, s):
-        rec = chanscan.recommend(s["results"], self.state["ap_channels"], mac)
+        hist = self.state.setdefault("scan_history", {}).setdefault(mac, {})
+        chanscan.remember(hist, s["results"], time.time())
+        self._save()
+        rec = chanscan.recommend(s["results"], self.state["ap_channels"], mac, self.scan_summary(mac))
         s["recommendation"] = rec
         cur = self.state["ap_channels"].get(mac)
         if not rec:
+            return
+        if s["auto"] and s.get("rounds_left"):  # a new AP: the usable channels a few more times before it settles
+            s["next_round"] = time.time() + self.scan_round_s
             return
         self.event(None, "AP %s: channels measured; quietest free channel %d (%s)" % (self.ap_name(mac), rec["channel"],
                                                                                     rec["why"]), kind="ap")
@@ -1823,8 +1834,17 @@ class Coordinator:
             s["applied"] = rec["channel"]
 
     def _scan_watch(self, now):
-        """A scan that never answers: an AP without channel measurement, or one that lost its link."""
-        for mac, s in self.scans.items():
+        """A scan that never answers: an AP without channel measurement, or one that lost its link. And the next
+        round of a new AP's measurement."""
+        for mac, s in list(self.scans.items()):
+            if s["state"] == "done" and s.get("next_round") and now >= s["next_round"]:
+                link = self.links.get(mac)
+                left = s["rounds_left"] - 1
+                if link and link.up and self.ap_tag_count(mac) == 0:
+                    self.start_scan(mac, channels=list(proto.CHANNELS), auto=True, rounds=left)
+                else:
+                    s["next_round"] = None  # tags came, or the link went: no more rounds, nothing moves
+                continue
             if s["state"] != "running":
                 continue
             last = s.get("last_result") or s["started"]
@@ -1845,6 +1865,7 @@ class Coordinator:
         if s:
             out.update({k: v for k, v in s.items() if k != "results"})
             out["results"] = [s["results"][c] for c in sorted(s["results"])]
+        out["history"] = {str(c): v for c, v in self.scan_summary(mac).items()}
         return out
 
     def _target_in_use(self, target):
