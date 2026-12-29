@@ -2,7 +2,7 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
-## Unreleased
+## 2.2.1
 
 - **AP claiming:** an AP without a link key can be set up over its UART or TCP link (*By path* with no key): the
   coordinator shows the AP's address and a warning, then sets the key by an X25519 key exchange. Needs AP firmware
