@@ -25,15 +25,26 @@ def setup(app, ctx):
     async def candidates(req):
         return web.json_response(await blocking(c.ap_candidates))
 
+    @r.post("/api/aps/probe")
+    async def probe(req):
+        """{target}: what the AP there says before a session: mac, has_psk, claimable, fw, chip."""
+        b = await body_json(req)
+        try:
+            return ok(ap=await blocking(c.probe_ap, str(b.get("target") or "")))
+        except Exception as e:  # noqa: BLE001
+            return err(str(e))
+
     @r.post("/api/aps")
     async def add(req):
-        """{port, name}: provision a USB AP found by /candidates. {target, psk?, name}: add by path."""
+        """{port, name}: provision a USB AP found by /candidates. {target, psk?, name, claim?}: add by path; claim =
+        set the link key over that link by key exchange (an AP without a key, within 10 minutes of power-on)."""
         b = await body_json(req)
         try:
             if b.get("port"):
                 res = await blocking(c.add_ap, b["port"], str(b.get("name", "")))
             elif b.get("target"):
-                res = await blocking(c.add_ap_manual, b["target"], str(b.get("psk") or ""), str(b.get("name", "")))
+                res = await blocking(c.add_ap_manual, b["target"], str(b.get("psk") or ""), str(b.get("name", "")),
+                                     bool(b.get("claim")))
             else:
                 return err("give port (USB provisioning) or target (serial path or socket://host:port)")
         except Exception as e:  # noqa: BLE001 - report to the UI (serial/socket errors, timeouts, validation)

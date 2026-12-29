@@ -7,6 +7,7 @@ simulate tags: periodic check-ins with TLVs 02/04/05/06, image transfers (EV_BLO
 command acknowledgements, reboots, MAC changes, a tag asking to join, and OEPL1 tags heard.
 
   fakeap.py --port 4790 --psk <32 hex> [--mac 1122334455667788] [--tags MAC,MAC] [--join MAC] [--oepl1 MAC]
+  fakeap.py --port 4790                 (no --psk: an AP without a link key, to be claimed; OEPL2_Protocol spec/12)
             [--every 10] [--channel 25]
 
 Use it with a coordinator on a COPY of the data dir: add the AP as socket://127.0.0.1:4790 with the same key.
@@ -22,15 +23,21 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey  # noqa: E402
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM  # noqa: E402
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 
 import aplink  # noqa: E402
 import proto  # noqa: E402
 
 
 class FakeAP:
-    def __init__(self, port, psk, mac=bytes.fromhex("1122334455667788"), fw=0x0302, chip=6):
-        self.port, self.psk, self.mac, self.fw, self.chip = port, psk, mac, fw, chip  # mac: OTA order
+    def __init__(self, port, psk, mac=bytes.fromhex("1122334455667788"), fw=0x0302, chip=6, claim_window=600):
+        self.port, self.psk, self.mac, self.fw, self.chip = port, psk, mac, fw, chip  # mac: OTA order; psk None: none
+        self.pending = None         # a claimed PSK not yet confirmed by a session (spec/12 "Provisioning")
+        self.boot = time.monotonic()
+        self.claim_window = claim_window
+        self.name = None
         self.received = []          # (type, payload) of every record from the coordinator
         self.lock = threading.Lock()
         self.conn = None
@@ -67,10 +74,16 @@ class FakeAP:
             if not data:
                 break
             for f in d.feed(data):
-                if f[0] == aplink.L_HELLO and len(f) >= 18:
+                if f[0] == aplink.L_CONFIG_GET:
+                    c.sendall(aplink.slip(aplink.L_CONFIG_INFO, self.mac + bytes([self.psk is not None, self.claimable()])
+                                          + bytes(4) + struct.pack("<H", self.fw) + bytes([self.chip])))
+                elif f[0] == aplink.L_CLAIM and len(f) >= 33:
+                    c.sendall(aplink.slip(aplink.L_CLAIM_OK, self._claim(f[1:33], f[33:])))
+                elif f[0] == aplink.L_HELLO and len(f) >= 18 and (self.psk or self.pending):
                     nc, ns = f[2:18], os.urandom(16)
-                    k_c2a = aplink.cbc_mac(self.psk, b"OEPL2-LINK-C2A\0\0" + nc + ns)
-                    k_a2c = aplink.cbc_mac(self.psk, b"OEPL2-LINK-A2C\0\0" + nc + ns)
+                    key = self.psk or self.pending
+                    k_c2a = aplink.cbc_mac(key, b"OEPL2-LINK-C2A\0\0" + nc + ns)
+                    k_a2c = aplink.cbc_mac(key, b"OEPL2-LINK-A2C\0\0" + nc + ns)
                     c.sendall(aplink.slip(aplink.L_HELLO_AP, bytes([2]) + self.mac + ns + struct.pack("<H", self.fw)))
                     rx = -1
                     self._tx = 0
@@ -84,6 +97,8 @@ class FakeAP:
                     except Exception:  # noqa: BLE001 - wrong PSK: drop the connection like the AP does
                         c.close()
                         return
+                    if self.psk is None and self.pending:  # the first session under a claimed PSK: store it
+                        self.psk, self.pending = self.pending, None
                     rx = ctr
                     self._k_a2c = k_a2c
                     self.conn = c
@@ -91,6 +106,30 @@ class FakeAP:
         if self.conn is c:
             self.conn = None
             self.ready.clear()
+        try:
+            c.close()
+        except OSError:
+            pass
+
+    def claimable(self):
+        return self.psk is None and time.monotonic() - self.boot < self.claim_window
+
+    def _claim(self, coord_pub, tlvs):
+        """CLAIM -> CLAIM_OK: X25519 with a fresh key pair, the PSK kept pending until a session succeeds."""
+        if self.psk is not None:
+            return self.mac + b"\x01"
+        if not self.claimable():
+            return self.mac + b"\x02"
+        priv = X25519PrivateKey.generate()
+        pub = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        try:
+            shared = priv.exchange(X25519PublicKey.from_public_bytes(coord_pub))
+        except ValueError:  # an all-zero shared secret
+            return self.mac + b"\x03"
+        self.pending = aplink.claim_psk(shared, self.mac, coord_pub, pub)
+        if len(tlvs) >= 2 and tlvs[0] == 4:
+            self.name = tlvs[2:2 + tlvs[1]].decode(errors="replace")
+        return self.mac + b"\x00" + pub
 
     def _send(self, msg):
         c = self.conn
@@ -271,14 +310,14 @@ class Simulator:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=4790)
-    ap.add_argument("--psk", required=True)
+    ap.add_argument("--psk", help="the link key; without it the AP has none and can be claimed for 10 minutes")
     ap.add_argument("--mac", default="8877665544332211", help="display order (MSB first)")
     ap.add_argument("--tags", default="")
     ap.add_argument("--join")
     ap.add_argument("--oepl1")
     ap.add_argument("--every", type=float, default=10)
     a = ap.parse_args()
-    f = FakeAP(a.port, bytes.fromhex(a.psk), proto.mac_bytes(a.mac))
+    f = FakeAP(a.port, bytes.fromhex(a.psk) if a.psk else None, proto.mac_bytes(a.mac))
     Simulator(f, [m for m in a.tags.split(",") if m], a.every, join=a.join, oepl1=a.oepl1)
     print("fake AP %s on 127.0.0.1:%d" % (a.mac, a.port), flush=True)
     try:

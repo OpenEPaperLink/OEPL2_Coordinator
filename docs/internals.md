@@ -107,6 +107,11 @@ checks in (or identifies) with the new MAC the record moves (key, name, image, s
 MAC is deleted at the APs (`TAG_DEL`). If the old MAC checks in again more than 5 s after the command was sent, the
 change is considered failed and the new MAC is withdrawn.
 
+**Adding an AP by path.** Without a link key the UI first asks the AP (`POST /api/aps/probe`, CONFIG_GET over that
+link). An AP without a key in its claim window (10 minutes after power-on) can be claimed: the UI shows its MAC and a
+warning, then `aplink.claim()` does the X25519 exchange, and the AP stores the key at the first session that succeeds
+with it. An ESP32 on USB is set up over USB directly, as before. `tests/fakeap.py` without `--psk` is an AP to claim.
+
 **RF switch.** `rf_enabled` per AP in `aps.json`; `M_RF_ENABLE` is the first record after every session start and is
 sent at once when switched.
 

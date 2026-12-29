@@ -13,13 +13,20 @@ import time
 import serial
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+import hashlib
 
 log = logging.getLogger("aplink")
 
 TCP_PORT, UDP_PORT = 4732, 4733
 L_HELLO, L_CONFIG_SET, L_CONFIG_GET, L_SEALED = 0x01, 0x02, 0x03, 0x10
 L_HELLO_AP, L_CONFIG_OK, L_CONFIG_INFO, L_ERROR = 0x81, 0x82, 0x83, 0x8F
+L_CLAIM, L_CLAIM_OK = 0x04, 0x84  # claiming: the link PSK by X25519 over any link (OEPL2_Protocol spec/12)
+CLAIM_STATUS = {1: "the AP already has a link key",
+                2: "the claim window is over: switch the AP off and on, then try again within 10 minutes",
+                3: "the AP could not derive a key"}
 M_SESSION, M_TAG_SET, M_TAG_DEL, M_CMD_SET, M_IMG_PUT, M_IMG_DEL, M_JOIN_SET, M_PING, M_COEX, M_PACE, M_RF_ENABLE, \
     M_JOIN_OPEN, M_IMG_INFO, M_OTA_BEGIN, M_OTA_DATA, M_OTA_END, M_STATS = range(0x20, 0x31)
 E_AP_READY, E_JOIN, E_CHECKIN, E_BLOCK, E_HEARD, E_IMG_MISSING, E_NEED_SESSION, E_PONG, E_LOG, E_AUTHFAIL, \
@@ -31,7 +38,7 @@ AP_FW_TXPOWER = 0x0308    # AP fw with M_TX_POWER
 TX_POWER_DEFAULT, TX_POWER_MIN, TX_POWER_MAX = 10, -24, 20  # dBm; the ESP32-C6/H2 802.15.4 radio's range
 STATS_FIELDS = ("block_reqs", "served", "deferred", "waits", "pend_served", "need_sent", "chunk_in", "chunk_evict",
                 "tag_evict", "key_ask")
-CHIPS = {6: "ESP32-C6", 2: "ESP32-H2"}
+CHIPS = {6: "ESP32-C6", 2: "ESP32-H2", 21: "EFR32MG21", 24: "EFR32MG24"}
 EVENT_NAMES = {E_AP_READY: "AP_READY", E_JOIN: "JOIN", E_CHECKIN: "CHECKIN", E_BLOCK: "BLOCK", E_HEARD: "HEARD",
                E_IMG_MISSING: "IMG_MISSING", E_NEED_SESSION: "NEED_SESSION", E_PONG: "PONG", E_LOG: "LOG",
                E_AUTHFAIL: "AUTHFAIL", E_DISCOVER: "DISCOVER", E_OEPL1: "OEPL1", E_OTA: "OTA", E_BLOCK_NEED: "BLOCK_NEED",
@@ -200,6 +207,63 @@ def probe_hello(target, timeout=4):
     finally:
         s.close()
     raise TimeoutError("no answer from %s (not an OEPL2 AP?)" % target)
+
+
+def _request(target, cmd, payload, rsp, timeout=3):
+    """A plain request/answer on any link (before a session): one frame out, the first `rsp` frame back."""
+    s = open_stream(target)
+    d = Deslip()
+    try:
+        s.write(slip(cmd, payload))
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            for f in d.feed(s.read()):
+                if f[0] == rsp:
+                    return f[1:]
+                if f[0] == L_ERROR:
+                    raise ConnectionError("AP: %s" % f[1:].decode(errors="replace"))
+    finally:
+        s.close()
+    raise TimeoutError("no answer from %s" % describe_target(target))
+
+
+def parse_config_info(r):
+    fw = struct.unpack("<H", r[14:16])[0] if len(r) >= 16 else None
+    chip = CHIPS.get(r[16], "?") if len(r) >= 17 else None
+    return {"mac": r[:8], "has_psk": bool(r[8]), "claimable": len(r) > 9 and r[9] == 1 and not r[8], "fw": fw,
+            "chip": chip}
+
+
+def config_get(target, timeout=3):
+    """CONFIG_GET on any link: MAC, whether the AP has a link key, whether it can be claimed now."""
+    return parse_config_info(_request(target, L_CONFIG_GET, b"", L_CONFIG_INFO, timeout))
+
+
+def claim_psk(shared, ap_mac, coord_pub, ap_pub):
+    """PSK = SHA-256("OEPL2-CLAIM" | shared | apMac | coordPub | apPub)[0..15] (ap_mac as the AP sends it)."""
+    return hashlib.sha256(b"OEPL2-CLAIM" + shared + ap_mac + coord_pub + ap_pub).digest()[:16]
+
+
+def claim(target, name=None, timeout=5):
+    """Claim an AP without a link key: X25519 with a fresh key pair. Returns {"mac", "psk"}; the AP keeps the PSK
+    pending until a session opened with it succeeds (so: connect with it next)."""
+    priv = X25519PrivateKey.generate()
+    pub = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    tlv = b""
+    if name:
+        v = name.encode()[:32]
+        tlv += bytes([4, len(v)]) + v
+    r = _request(target, L_CLAIM, pub + tlv, L_CLAIM_OK, timeout)
+    if len(r) < 9:
+        raise ConnectionError("short CLAIM_OK")
+    mac, status = r[:8], r[8]
+    if status != 0:
+        raise ValueError(CLAIM_STATUS.get(status, "claim refused (status %d)" % status))
+    if len(r) < 41:
+        raise ConnectionError("CLAIM_OK without the AP's public key")
+    ap_pub = r[9:41]
+    shared = priv.exchange(X25519PublicKey.from_public_bytes(ap_pub))  # raises for an all-zero result
+    return {"mac": mac, "psk": claim_psk(shared, mac, pub, ap_pub)}
 
 
 # ---- the link -----------------------------------------------------------------------------------------------------
@@ -442,10 +506,7 @@ def usb_config_set(path, psk=None, name=None):
 
 
 def usb_config_get(path, timeout=3):
-    r = _usb_request(path, L_CONFIG_GET, b"", L_CONFIG_INFO, timeout)
-    fw = struct.unpack("<H", r[14:16])[0] if len(r) >= 16 else None
-    chip = CHIPS.get(r[16], "?") if len(r) >= 17 else None
-    return {"mac": r[:8], "has_psk": bool(r[8]), "fw": fw, "chip": chip}
+    return parse_config_info(_usb_request(path, L_CONFIG_GET, b"", L_CONFIG_INFO, timeout))
 
 
 def usb_ports():

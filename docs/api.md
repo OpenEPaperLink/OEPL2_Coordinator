@@ -173,7 +173,8 @@ one (in place).
 | `GET /api/aps` | | `[AP]` |
 | `GET /api/aps/candidates` | | USB-attached APs not registered yet |
 | `POST /api/aps` | `{port, name}` | set up a USB AP from the candidates: new link key, free channel |
-| `POST /api/aps` | `{target, psk?, name}` | add by path: `/dev/...` or `socket://host:port` (`tcp://` too). With `psk` (32 hex digits) the AP is only registered, its MAC read from its HELLO; without, a serial AP is set up on USB |
+| `POST /api/aps/probe` | `{target}` | what the AP at a path says before a session (CONFIG_GET): `{ap: {target, mac, has_psk, claimable, fw, chip}}`; `claimable` = no link key and within 10 minutes of power-on |
+| `POST /api/aps` | `{target, psk?, name, claim?}` | add by path: `/dev/...` or `socket://host:port` (`tcp://` too). With `psk` (32 hex digits) the AP is only registered, its MAC read from its HELLO. With `claim: true` an AP without a key is claimed over that link: the link key by X25519 (OEPL2_Protocol spec/12 "Provisioning"); the web UI warns first. Without either, a serial AP is set up on USB |
 | `PATCH /api/aps/{mac}` | `{alias?, rf_enabled?, target?, tx_power?}` | rename; switch its radio (`M_RF_ENABLE`, re-sent at every connect); move to another path (keeps the key); `tx_power` in dBm (-24..20, default 10): AP fw >= 0308 applies it at once (`M_TX_POWER`), older ones with a reconnect. The AP view has `tx_power`, `tx_power_applied` (what the radio reports) |
 | `DELETE /api/aps/{mac}` | | |
 | `POST /api/aps/{mac}/pace` | `{gapq, ack}` | benchmark override (null = the tag's own) |

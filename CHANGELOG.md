@@ -2,6 +2,15 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## Unreleased
+
+- **AP claiming:** an AP without a link key can be set up over its UART or TCP link (*By path* with no key): the
+  coordinator shows the AP's address and a warning, then sets the key by an X25519 key exchange. Needs AP firmware
+  with claiming (OEPL2_Protocol spec/12).
+- **Firmware:** a tag URL that is already a firmware source needs no approval; an update that didn't apply is flagged
+  and sent once more.
+- EFR32MG21/MG24 chip names.
+
 ## 2.2.0
 
 The first public release.

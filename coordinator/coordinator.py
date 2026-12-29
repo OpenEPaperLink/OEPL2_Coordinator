@@ -1761,9 +1761,21 @@ class Coordinator:
             raise ValueError("the AP could not store its configuration")
         return self._register_ap(r["mac"][::-1].hex(), "serial:" + path, psk, name)
 
-    def add_ap_manual(self, target, psk_hex="", name=""):
+    def probe_ap(self, target):
+        """What an AP at a path says before it has a session (CONFIG_GET): its MAC, whether it has a link key, and
+        whether it can be claimed over this link now (OEPL2_Protocol spec/12 "Provisioning")."""
+        target = aplink.normalize_target(target)
+        try:
+            i = aplink.config_get(target)
+        except (OSError, TimeoutError, ConnectionError) as e:
+            raise ValueError("no answer from %s: %s" % (aplink.describe_target(target), e))
+        return {"target": target, "mac": i["mac"][::-1].hex(), "has_psk": i["has_psk"], "claimable": i["claimable"],
+                "fw": "%04x" % i["fw"] if i["fw"] else None, "chip": i["chip"]}
+
+    def add_ap_manual(self, target, psk_hex="", name="", claim=False):
         """Add an AP by path: serial (/dev/...) or socket://host:port. With a link key (32 hex digits) the AP is
-        only registered (its MAC is read from its HELLO); without one a serial AP is provisioned with a fresh key."""
+        only registered (its MAC is read from its HELLO); with claim, an AP without a key is claimed over this link
+        (X25519); otherwise a USB AP is provisioned with a fresh key."""
         target = aplink.normalize_target(target)
         used = self._target_in_use(target)
         if used:
@@ -1778,10 +1790,19 @@ class Coordinator:
                 raise ValueError("a link key is 32 hex digits")
             mac = aplink.probe_hello(target)["mac"][::-1].hex()
             return self._register_ap(mac, target, psk, name)
+        if claim:
+            try:
+                r = aplink.claim(target, name or None)
+            except (OSError, TimeoutError, ConnectionError) as e:
+                raise ValueError("claiming failed: %s" % e)
+            mac = r["mac"][::-1].hex()
+            self.event(None, "AP %s claimed over %s: link key set by key exchange" %
+                       (mac, aplink.describe_target(target)), kind="ap", level="warn")
+            return self._register_ap(mac, target, r["psk"], name)  # its first session stores the key in the AP
         if target.startswith("serial:"):
             return self.add_ap(target, name)
-        raise ValueError("an AP behind TCP must already have a link key: set it up on USB first, then either change "
-                         "its path to %s or add it here with its link key" % target)
+        raise ValueError("an AP behind TCP needs a link key: claim it over the network (right after switching it on), "
+                         "or set it up on USB first and add it here with its link key")
 
     def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None):
         with self.lock:

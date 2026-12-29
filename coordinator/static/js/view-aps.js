@@ -104,6 +104,27 @@ async function onAct(e, ctx) {
   } catch (err) { toast(err.message, "error"); }
 }
 
+// Claiming an AP over the network: the warning before the key exchange (OEPL2_Protocol spec/12 "Provisioning")
+function claimDialog(p) {
+  return new Promise(resolve => {
+    let yes = false;
+    modal({
+      title: "Set up this AP over the network?",
+      body: `<div class="stack">
+        <p style="margin:0">The AP at <span class="mono">${esc(p.target.replace(/^serial:/, ""))}</span> has no link key yet. The coordinator can set one
+          up over this connection, by a key exchange: nothing secret goes over the network.</p>
+        <p style="margin:0">Check that this is your AP: its address should match its label.</p>
+        <div class="kv"><span class="muted">AP</span> <b class="mono">${esc(p.mac)}</b> · ${esc(p.chip || "?")} · firmware ${esc(p.fw || "?")}</div>
+        <div class="note" style="border-left:3px solid var(--poor);padding:8px 12px;background:var(--soft)">
+          <b>Only on a network you trust.</b> Someone on this network who can intercept the connection during the setup, or who
+          claims the AP before you do, could take it over, and with it the keys of the tags it serves.
+          Do it right after switching the AP on. Setting it up over USB is safer where the AP has USB.</div></div>`,
+      onClose: () => resolve(yes),
+      buttons: [{ text: "Cancel" }, { text: "Set up over the network", cls: "primary", onClick: dd => { yes = true; dd.close(); } }],
+    });
+  });
+}
+
 function addDialog() {
   const body = fromHTML(`<div class="stack">
     <div class="seg" id="addMode"><button data-m="usb" class="on">USB (set up)</button><button data-m="manual">By path</button><button data-m="flash">Flash a device</button></div>
@@ -114,8 +135,9 @@ function addDialog() {
     <form id="addManual" class="stack" hidden>
       <label class="field">Path<input class="input code" name="target" placeholder="/dev/ttyUSB0 or socket://192.168.1.20:4732" autocomplete="off" spellcheck="false"></label>
       <label class="field">Name<input class="input" name="name" placeholder="living room" autocomplete="off"></label>
-      <label class="field">Link key (32 hex digits)<input class="input code" name="psk" placeholder="leave empty to set up a USB AP with a new key" autocomplete="off" spellcheck="false">
-        <span class="small muted">An AP behind TCP keeps the key it got on USB: paste it here (data/aps.json has it), or set it up on USB first and then change its path.</span></label>
+      <label class="field">Link key (32 hex digits)<input class="input code" name="psk" placeholder="leave empty for a new AP" autocomplete="off" spellcheck="false">
+        <span class="small muted">Leave it empty for an AP without a key: over USB it gets one directly; over the network or a UART it can be
+          claimed within 10 minutes after switching it on. An AP that already has a key keeps it: paste it here (data/aps.json has it).</span></label>
       <div class="row end"><button class="btn primary" type="submit">Add</button></div>
     </form></div>`);
   let stopFlash = null;
@@ -136,7 +158,22 @@ function addDialog() {
     btn.disabled = true;
     try {
       const el = n => f.elements.namedItem(n).value.trim();  // (f.target / f.name are the form's own attributes)
-      const r = await post("/api/aps", { target: el("target"), name: el("name"), psk: el("psk") });
+      const body = { target: el("target"), name: el("name"), psk: el("psk") };
+      if (!body.psk) {
+        // no key given: ask the AP what it is first; one without a key can be claimed over this link
+        let p = null;
+        try { p = (await post("/api/aps/probe", { target: body.target })).ap; } catch (_) { /* an older AP: USB setup below */ }
+        const usbEsp = p && p.target.startsWith("serial:") && /^ESP32/.test(p.chip || "");  // set up directly over USB
+        if (p && p.claimable && !usbEsp) {
+          if (!await claimDialog(p)) { btn.disabled = false; return; }
+          body.claim = true;
+        } else if (p && p.has_psk && !p.target.startsWith("serial:")) {
+          throw new Error(`AP ${p.mac} already has a link key: paste it above (it is in data/aps.json of the coordinator that set it up).`);
+        } else if (p && !p.has_psk && !p.target.startsWith("serial:")) {
+          throw new Error(`AP ${p.mac} has no link key, but can't be claimed now: switch it off and on, then add it within 10 minutes (or set it up over USB).`);
+        }
+      }
+      const r = await post("/api/aps", body);
       toast(`AP ${r.mac} added on channel ${r.channel}.`);
       d.close();
     } catch (err) { toast(err.message, "error"); btn.disabled = false; }
