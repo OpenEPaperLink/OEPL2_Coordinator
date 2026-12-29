@@ -137,6 +137,25 @@ def setup(app, ctx):
             return err(str(e))
         return ok()
 
+    @r.get("/api/aps/{mac}/scan")
+    async def scan_get(req):
+        return web.json_response(c.scan_view(req.match_info["mac"]))
+
+    @r.post("/api/aps/{mac}/scan")
+    async def scan_start(req):
+        """{channels?: [11..26], per_channel_ms?, apply?}: measure channels (AP fw 030D+); apply = switch to the
+        quietest free channel afterwards (only while the AP has no tags and its channel isn't set by hand)."""
+        b = await body_json(req)
+        try:
+            return ok(scan=c.start_scan(req.match_info["mac"], b.get("channels"), b.get("per_channel_ms"),
+                                        bool(b.get("apply"))))
+        except ValueError as e:
+            return err(str(e))
+
+    @r.delete("/api/aps/{mac}/scan")
+    async def scan_stop(req):
+        return ok(scan=c.stop_scan(req.match_info["mac"]))
+
     @r.delete("/api/aps/{mac}")
     async def remove(req):
         c.remove_ap(req.match_info["mac"])

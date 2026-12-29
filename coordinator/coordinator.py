@@ -16,6 +16,7 @@ import time
 
 import apfirmware
 import aplink
+import chanscan
 import cmdqueue
 import events as eventbus
 import imaging
@@ -87,6 +88,8 @@ class Coordinator:
         self._last_stats = 0
         self.fwlib = apfirmware.Library(datadir)
         self.tagfw = tagfirmware.Library(datadir)
+        self.scans = {}             # ap mac -> the last channel measurement (chanscan.py)
+        self._scan_on_ready = set()  # newly added APs: measure the channels at their first connection
         self._started = time.time()
         self.oepl1 = oepl1.Bridge(self)
         if not self.state.get("oepl1_enabled"):
@@ -308,6 +311,9 @@ class Coordinator:
             self._send_rf(mac, link)  # first: a disabled AP must not answer anything with what follows
             self._send_join_open([link])
             self.oepl1.on_ready(link)
+            if mac in self._scan_on_ready and (link.fw or 0) >= aplink.AP_FW_SCAN:
+                self._scan_on_ready.discard(mac)
+                self.start_scan(mac, auto=True)  # a new AP has no tags yet: measure everything, then choose
             self.event(None, "AP %s (%s) connected (session %d)" % (mac, self.ap_name(mac),
                                                                     self.state["ap_sessions"].get(mac, 0)), kind="ap")
             self.ap_keys[mac] = set()
@@ -405,6 +411,9 @@ class Coordinator:
         if et == aplink.E_TXPOWER:
             if p:
                 link.tx_applied = struct.unpack("b", p[:1])[0]
+            return
+        if et == aplink.E_SCAN:
+            self._scan_result(ap, p)
             return
         mac = proto.mac_str(p[:8])
         t = self.tag(mac)
@@ -924,6 +933,7 @@ class Coordinator:
         self._refresh_intervals()  # the quiet window opens or closes
         now = time.time()
         self._fw_auto_check(now)
+        self._scan_watch(now)
         for mac, a in list(self.accepts.items()):
             if now > a["until"]:
                 del self.accepts[mac]
@@ -1056,6 +1066,7 @@ class Coordinator:
                 "rf_enabled": cfg.get("rf_enabled", True),
                 "tx_power": int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT)), "tx_power_applied": link.tx_applied,
                 "tx_power_runtime": (link.fw or 0) >= aplink.AP_FW_TXPOWER,
+                "scan_capable": (link.fw or 0) >= aplink.AP_FW_SCAN,
                 "fw_num": link.fw, "max_tags": link.max_tags, "chunk_cache_kb": link.chunks, "free_heap": link.free_heap,
                 "on_trial": link.on_trial, "keys": len(self.ap_keys.get(mac, ())),
                 "ota_capable": (link.fw or 0) >= aplink.AP_FW_ON_DEMAND, "ota": self.ap_ota.get(mac),
@@ -1731,6 +1742,8 @@ class Coordinator:
                 self.links.pop(mac).stop()
             aps = self._read_aps()
             old = aps.get(mac, {})
+            if not old:
+                self._scan_on_ready.add(mac)
             aps[mac] = {"name": name or old.get("name", ""), "target": target, "psk": psk.hex()}
             for k in ("alias", "rf_enabled", "tx_power"):
                 if k in old:
@@ -1741,6 +1754,98 @@ class Coordinator:
             self._load_aps()
             self.event(None, "AP %s added (%s) on %s, channel %d" % (mac, name or "-", target, ch), kind="ap")
             return {"mac": mac, "channel": ch}
+
+    # ---- channel measurement (OEPL2_Protocol spec/12) ------------------------------------------------------------
+    def ap_tag_count(self, mac):
+        return sum(1 for t in self.state["tags"].values() if t.get("ap") == mac and t["state"] == "paired")
+
+    def start_scan(self, mac, channels=None, per_channel_ms=None, auto=False):
+        """Ask an AP to measure channels (all 16 by default). With tags the AP keeps them served (20 ms visits,
+        1 s apart), so it measures less per channel. auto: choose the quietest channel afterwards (only while the AP
+        has no tags and its channel isn't set by hand)."""
+        with self.lock:
+            link = self.links.get(mac)
+            if not link or not link.up:
+                raise ValueError("the AP is not connected")
+            if (link.fw or 0) < aplink.AP_FW_SCAN:
+                raise ValueError("this AP's firmware can't measure channels (needs %04X or later)" % aplink.AP_FW_SCAN)
+            chans = sorted(set(int(c) for c in (channels or chanscan.ALL_CHANNELS)))
+            if not chans or any(c not in chanscan.ALL_CHANNELS for c in chans):
+                raise ValueError("channels are 11..26")
+            tags = self.ap_tag_count(mac)
+            if per_channel_ms is None:
+                per_channel_ms = 1000 if tags else 2000
+            per_channel_ms = max(100, min(10000, int(per_channel_ms)))
+            slice_ms, gap = (20, 1000) if tags else (100, 0)
+            mask = sum(1 << c for c in chans)
+            link.send(aplink.M_SCAN, struct.pack("<IHBH", mask, per_channel_ms, slice_ms, gap))
+            visits = per_channel_ms / slice_ms
+            expect = len(chans) * (per_channel_ms + visits * gap) / 1000
+            self.scans[mac] = {"state": "running", "started": time.time(), "channels": chans, "per_channel_ms":
+                               per_channel_ms, "expected_s": round(expect), "auto": auto, "tags": tags,
+                               "results": {}, "recommendation": None, "applied": None}
+            self.event(None, "AP %s: measuring %d channels (about %d s)" % (self.ap_name(mac), len(chans), expect),
+                       kind="ap")
+            return self.scan_view(mac)
+
+    def stop_scan(self, mac):
+        with self.lock:
+            s = self.scans.get(mac)
+            link = self.links.get(mac)
+            if link and link.up:
+                link.send(aplink.M_SCAN, struct.pack("<IHBH", 0, 0, 0, 0))
+            if s and s["state"] == "running":
+                s["state"] = "stopped"
+            return self.scan_view(mac)
+
+    def _scan_result(self, mac, p):
+        s = self.scans.get(mac)
+        r = chanscan.parse(p)
+        if not r or not s:
+            return
+        s["results"][r["channel"]] = r
+        s["last_result"] = time.time()
+        if r["last"] or r["stopped"]:
+            s["state"] = "stopped" if r["stopped"] else "done"
+            self._scan_done(mac, s)
+
+    def _scan_done(self, mac, s):
+        rec = chanscan.recommend(s["results"], self.state["ap_channels"], mac)
+        s["recommendation"] = rec
+        cur = self.state["ap_channels"].get(mac)
+        if not rec:
+            return
+        self.event(None, "AP %s: channels measured; quietest free channel %d (%s)" % (self.ap_name(mac), rec["channel"],
+                                                                                    rec["why"]), kind="ap")
+        fixed = (self.state.get("ap_channel_fixed") or {}).get(mac)
+        if s["auto"] and not fixed and rec["channel"] != cur and self.ap_tag_count(mac) == 0:
+            self.set_ap(mac, channel=rec["channel"], by_hand=False)
+            s["applied"] = rec["channel"]
+
+    def _scan_watch(self, now):
+        """A scan that never answers: an AP without channel measurement, or one that lost its link."""
+        for mac, s in self.scans.items():
+            if s["state"] != "running":
+                continue
+            last = s.get("last_result") or s["started"]
+            if now - last > s["expected_s"] / max(1, len(s["channels"])) * 3 + 20:
+                s["state"] = "failed"
+                s["error"] = "the AP stopped reporting" if s["results"] else "no answer from the AP"
+                if s["results"]:
+                    self._scan_done(mac, s)
+
+    def scan_view(self, mac):
+        s = self.scans.get(mac)
+        others = {m: c for m, c in self.state["ap_channels"].items() if m != mac}
+        out = {"ap": mac, "channel": self.state["ap_channels"].get(mac), "choosable": list(proto.CHANNELS),
+               "other_aps": {c: self.ap_name(m) for m, c in others.items()},
+               "fixed": bool((self.state.get("ap_channel_fixed") or {}).get(mac)),
+               "groups": [{"key": k, "label": lbl} for k, lbl in chanscan.GROUPS] + [
+                   {"key": "other", "label": "something else (Wi-Fi, Bluetooth, ...)"}]}
+        if s:
+            out.update({k: v for k, v in s.items() if k != "results"})
+            out["results"] = [s["results"][c] for c in sorted(s["results"])]
+        return out
 
     def _target_in_use(self, target):
         for m, c in self.ap_cfg.items():
@@ -1805,7 +1910,7 @@ class Coordinator:
         raise ValueError("an AP behind TCP needs a link key: claim it over the network (right after switching it on), "
                          "or set it up on USB first and add it here with its link key")
 
-    def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None, channel=None):
+    def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None, channel=None, by_hand=True):
         with self.lock:
             aps = self._read_aps()
             if mac not in aps:
@@ -1824,6 +1929,8 @@ class Coordinator:
                     raise ValueError("channel %d is used by AP %s: every AP needs its own" % (channel, other[0]))
                 ch_changed = self.state["ap_channels"].get(mac) != channel
                 self.state["ap_channels"][mac] = channel
+                # a channel set by hand stays: no automatic choice for this AP afterwards
+                self.state.setdefault("ap_channel_fixed", {})[mac] = bool(by_hand)
                 self._save()
             if alias is not None:
                 cfg["alias"] = str(alias).strip()[:40]

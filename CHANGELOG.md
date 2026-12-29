@@ -2,6 +2,12 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## Unreleased
+
+- **Channel measurement** (AP firmware 030D and later): *Channels…* on an AP card shows how busy every channel is,
+  split into Zigbee-like and Thread-like 802.15.4 traffic, other OEPL2 networks and something else (Wi-Fi and the
+  like), with a recommendation. A new AP measures by itself and takes the quietest free channel.
+
 ## 2.2.1
 
 - **AP claiming:** an AP without a link key can be set up over its UART or TCP link (*By path* with no key): the

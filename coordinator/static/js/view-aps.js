@@ -8,6 +8,7 @@ import { S } from "./store.js";
 import { $, agoSpan, badge, esc, fromHTML, icon, keyed, setHTML, toast } from "./util.js";
 import { bindSummary, summaryHTML } from "./summary.js";
 import { apFirmwareDialog, flashPanel, libraryDialog, otaHTML } from "./apfw.js";
+import { openChannels } from "./chanscan.js";
 
 const TX_STEPS = [20, 15, 10, 5, 0, -5, -10, -15, -20, -24];
 function txHTML(a) {
@@ -39,6 +40,7 @@ function apHTML(a) {
         <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>
       <span class="spacer"></span>
       <button class="btn small" data-act="firmware" ${a.up ? "" : "disabled"}>Firmware…</button>
+      <button class="btn small" data-act="channels" ${a.up && a.scan_capable ? "" : `disabled title="${a.up ? "needs AP firmware 030D or later" : "the AP is offline"}"`}>Channels…</button>
       <button class="btn small" data-act="rename">Rename</button>
       <button class="btn small" data-act="move">Change path</button>
       <button class="btn small danger" data-act="remove">Remove</button>
@@ -80,6 +82,7 @@ async function onAct(e, ctx) {
   try {
     if (act === "clients") ctx.go("tags", { ap: mac, view: "list" });
     else if (act === "firmware") apFirmwareDialog(mac);
+    else if (act === "channels") openChannels(mac);
     else if (act === "txp") {
       await patch("/api/aps/" + mac, { tx_power: +a.value });
       toast(ap.name + ": TX power " + a.value + " dBm");

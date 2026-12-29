@@ -149,15 +149,46 @@ class FakeAP:
         self.received.append((t, p))
         if t == aplink.M_SESSION:
             self.sessions += 1
-            ch = p[10] if len(p) > 10 else 20
+            ch = self.channel = p[10] if len(p) > 10 else 20
             self._send(bytes([aplink.E_AP_READY]) + self.mac + struct.pack("<H", self.fw) + bytes([0, 0, self.chip, ch, 0]))
             self.ready.set()
         elif t == aplink.M_PING:
             self._send(bytes([aplink.E_PONG]) + p[:4])
         elif t == aplink.M_RF_ENABLE and p:
             self.rf = p[0] == 1
+        elif t == aplink.M_SCAN and len(p) >= 9:
+            mask = struct.unpack("<I", p[:4])[0]
+            self.scan_stop = True
+            if mask:
+                self.scan_stop = False
+                threading.Thread(target=self._scan, args=(mask,), daemon=True).start()
         for h in self.handlers:
             h(t, p)
+
+    def scan_level(self, ch):
+        """Made-up conditions per channel: Wi-Fi around 1/6/11, Zigbee on 15, Thread on 25, our AP's own channel."""
+        wifi = {11: .35, 12: .40, 13: .30, 16: .25, 17: .45, 18: .40, 19: .2, 21: .3, 22: .45, 23: .35}.get(ch, .03)
+        zig = {15: 40, 11: 25}.get(ch, 0)
+        thr = {25: 100, 24: 20}.get(ch, 0)
+        return wifi, zig, thr
+
+    def _scan(self, mask):
+        chans = [c for c in range(11, 27) if mask & (1 << c)]
+        own = getattr(self, "channel", 20)
+        for i, ch in enumerate(chans):
+            time.sleep(getattr(self, "scan_delay", 0.02))
+            if self.scan_stop:
+                return
+            wifi, zig, thr = self.scan_level(ch)
+            samples, listen = 400, 1000
+            air_z, air_t = zig * 1500, thr * 900
+            busy = min(samples, int(samples * (wifi + (air_z + air_t) / (listen * 1000))))
+            hist = bytes([120, 60, 30, 20, 15, 6, 3, 1])
+            g = lambda n, air, mx: struct.pack("<HIb", n, air, mx if n else -128)  # noqa: E731
+            body = struct.pack("<BBHHHbb", ch, (1 if ch == own else 0) | (2 if i == len(chans) - 1 else 0), listen,
+                               samples, busy, -88 + int(30 * wifi), -60 + int(40 * wifi)) + hist
+            body += g(zig, air_z, -70) + g(thr, air_t, -19) + g(2 if ch == own else 0, 4000 if ch == own else 0, -50) + b"\0"
+            self.event(aplink.E_SCAN, body)
 
     def event(self, et, payload):
         return self._send(bytes([et]) + payload)
@@ -316,8 +347,9 @@ def main():
     ap.add_argument("--join")
     ap.add_argument("--oepl1")
     ap.add_argument("--every", type=float, default=10)
+    ap.add_argument("--fw", default="0302", help="the firmware version it reports (030D: channel measurement)")
     a = ap.parse_args()
-    f = FakeAP(a.port, bytes.fromhex(a.psk) if a.psk else None, proto.mac_bytes(a.mac))
+    f = FakeAP(a.port, bytes.fromhex(a.psk) if a.psk else None, proto.mac_bytes(a.mac), fw=int(a.fw, 16))
     Simulator(f, [m for m in a.tags.split(",") if m], a.every, join=a.join, oepl1=a.oepl1)
     print("fake AP %s on 127.0.0.1:%d" % (a.mac, a.port), flush=True)
     try:

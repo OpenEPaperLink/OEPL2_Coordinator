@@ -35,6 +35,8 @@ M_TX_POWER = 0x34                     # AP fw 0308: TX power at runtime
 E_TXPOWER = 0xB3                      # AP fw 0308: TX power applied
 AP_FW_ON_DEMAND = 0x0303  # AP fw from which images are fetched chunk by chunk (M_IMG_INFO, E_BLOCK_NEED)
 AP_FW_TXPOWER = 0x0308    # AP fw with M_TX_POWER
+AP_FW_SCAN = 0x030D       # AP fw with M_SCAN / E_SCAN (channel measurement)
+M_SCAN, E_SCAN = 0x35, 0xB4
 TX_POWER_DEFAULT, TX_POWER_MIN, TX_POWER_MAX = 10, -24, 20  # dBm; the ESP32-C6/H2 802.15.4 radio's range
 STATS_FIELDS = ("block_reqs", "served", "deferred", "waits", "pend_served", "need_sent", "chunk_in", "chunk_evict",
                 "tag_evict", "key_ask")
@@ -42,7 +44,7 @@ CHIPS = {6: "ESP32-C6", 2: "ESP32-H2", 21: "EFR32MG21", 24: "EFR32MG24"}
 EVENT_NAMES = {E_AP_READY: "AP_READY", E_JOIN: "JOIN", E_CHECKIN: "CHECKIN", E_BLOCK: "BLOCK", E_HEARD: "HEARD",
                E_IMG_MISSING: "IMG_MISSING", E_NEED_SESSION: "NEED_SESSION", E_PONG: "PONG", E_LOG: "LOG",
                E_AUTHFAIL: "AUTHFAIL", E_DISCOVER: "DISCOVER", E_OEPL1: "OEPL1", E_OTA: "OTA", E_BLOCK_NEED: "BLOCK_NEED",
-               E_TAG_EVICTED: "TAG_EVICTED", E_STATS: "STATS", E_TXPOWER: "TXPOWER"}
+               E_TAG_EVICTED: "TAG_EVICTED", E_STATS: "STATS", E_TXPOWER: "TXPOWER", E_SCAN: "SCAN"}
 
 
 def parse_stats(p):

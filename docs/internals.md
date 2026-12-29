@@ -112,6 +112,12 @@ link). An AP without a key in its claim window (10 minutes after power-on) can b
 warning, then `aplink.claim()` does the X25519 exchange, and the AP stores the key at the first session that succeeds
 with it. An ESP32 on USB is set up over USB directly, as before. `tests/fakeap.py` without `--psk` is an AP to claim.
 
+**Channel measurement** (`chanscan.py`, AP fw 030D+). *Channels…* on an AP card: the AP measures energy and
+802.15.4 traffic per channel (SCAN/EV_SCAN), the dialog shows a stacked bar per channel (busy share split into
+Zigbee-like, Thread-like, other OEPL2 and "something else") with a table view and a recommendation. A new AP measures
+all channels at its first connection and moves to the recommended one while it has no tags; a channel set by hand is
+kept (`ap_channel_fixed` in state.json). Tags never move by themselves; nothing moves an AP that has tags.
+
 **RF switch.** `rf_enabled` per AP in `aps.json`; `M_RF_ENABLE` is the first record after every session start and is
 sent at once when switched.
 
