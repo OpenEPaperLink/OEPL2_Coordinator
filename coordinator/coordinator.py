@@ -1848,7 +1848,9 @@ class Coordinator:
             if s["state"] != "running":
                 continue
             last = s.get("last_result") or s["started"]
-            if now - last > s["expected_s"] / max(1, len(s["channels"])) * 3 + 20:
+            # per channel: what we asked for, or the AP's slow pace when it serves tags (20 ms visits a second apart)
+            per = max(s["expected_s"] / max(1, len(s["channels"])) * 3, s["per_channel_ms"] / 20 * 1.1) + 20
+            if now - last > per:
                 s["state"] = "failed"
                 s["error"] = "the AP stopped reporting" if s["results"] else "no answer from the AP"
                 if s["results"]:
@@ -1895,7 +1897,7 @@ class Coordinator:
         try:
             i = aplink.config_get(target)
         except (OSError, TimeoutError, ConnectionError) as e:
-            raise ValueError("no answer from %s: %s" % (aplink.describe_target(target), e))
+            raise ValueError("no answer from %s: %s" % (target, e))
         return {"target": target, "mac": i["mac"][::-1].hex(), "has_psk": i["has_psk"], "claimable": i["claimable"],
                 "fw": "%04x" % i["fw"] if i["fw"] else None, "chip": i["chip"]}
 
@@ -1923,8 +1925,8 @@ class Coordinator:
             except (OSError, TimeoutError, ConnectionError) as e:
                 raise ValueError("claiming failed: %s" % e)
             mac = r["mac"][::-1].hex()
-            self.event(None, "AP %s claimed over %s: link key set by key exchange" %
-                       (mac, aplink.describe_target(target)), kind="ap", level="warn")
+            self.event(None, "AP %s claimed over %s: link key set by key exchange" % (mac, target), kind="ap",
+                       level="warn")
             return self._register_ap(mac, target, r["psk"], name)  # its first session stores the key in the AP
         if target.startswith("serial:"):
             return self.add_ap(target, name)

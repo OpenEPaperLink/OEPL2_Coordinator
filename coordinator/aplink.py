@@ -226,7 +226,7 @@ def _request(target, cmd, payload, rsp, timeout=3):
                     raise ConnectionError("AP: %s" % f[1:].decode(errors="replace"))
     finally:
         s.close()
-    raise TimeoutError("no answer from %s" % describe_target(target))
+    raise TimeoutError("no answer from %s" % target)
 
 
 def parse_config_info(r):
