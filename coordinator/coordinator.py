@@ -34,7 +34,8 @@ log = logging.getLogger("coord")
 
 DEFAULT_FW_SOURCES = ["https://github.com/OpenEPaperLink/OEPL2_AP_Firmware",
                       "https://github.com/OpenEPaperLink/Tag_FW_ZBS243",
-                      "https://github.com/OpenEPaperLink/Tag_FW_88MZ100"]
+                      "https://github.com/OpenEPaperLink/Tag_FW_88MZ100",
+                      "https://github.com/OpenEPaperLink/Tag_FW_nRF52811"]
 DEFAULT_INTERVAL = 30
 MAX_INTERVAL = 1800  # the tags cap at 30 minutes too
 QUIET_DEFAULT = {"enabled": True, "from": "23:00", "to": "07:00", "interval": 1800}

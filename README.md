@@ -41,7 +41,7 @@ Windows support is planned.
 | [Protocol](https://github.com/OpenEPaperLink/OEPL2_Protocol/tree/main/spec) | what goes over the air and over the AP link |
 
 Related: [AP firmware](https://github.com/OpenEPaperLink/OEPL2_AP_Firmware), tag firmware for
-[ZBS243](https://github.com/OpenEPaperLink/Tag_FW_ZBS243) and [88MZ100](https://github.com/OpenEPaperLink/Tag_FW_88MZ100)
+[ZBS243](https://github.com/OpenEPaperLink/Tag_FW_ZBS243), [88MZ100](https://github.com/OpenEPaperLink/Tag_FW_88MZ100) and [nRF52811 (Solum M3)](https://github.com/OpenEPaperLink/Tag_FW_nRF52811)
 tags.
 
 ## Tests
