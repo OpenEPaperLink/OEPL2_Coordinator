@@ -752,6 +752,8 @@ class Coordinator:
         if ci["flags"] & proto.CI_XFER_FAIL:
             self.event(mac, "tag reports a failed image transfer", kind="image", level="warn")
             t.pop("refreshing", None)
+        if ci["flags"] & proto.CI_BOOT and t.get("fw_applying"):
+            self._fw_applied(t, ci["fw"])
         rf = t.get("refreshing")
         if rf and (ci["image_id"] == rf["image_id"] or ci.get("render_done") == rf["image_id"] or
                    (rf.get("kind") == "firmware" and ci["flags"] & proto.CI_BOOT)):
@@ -793,6 +795,9 @@ class Coordinator:
                 else:
                     self.event(mac, "firmware %04x received%s, applying" % (h["fw"]["version"], extra), kind="image")
                     t["refreshing"] = {"image_id": h["image_id"], "since": time.time(), "kind": "firmware"}
+                    # kept until the tag boots (not cleared by the refreshing timeout): did the update take?
+                    t["fw_applying"] = {"version": h["fw"]["version"], "build": h["fw"]["build"], "since": time.time(),
+                                        "retried": t.get("fw_retry") == h["fw"]["version"]}
                 self._release_image(h["image_id"])
             elif h["kind"] == "nfc":
                 self.progress.pop(mac, None)
@@ -822,6 +827,28 @@ class Coordinator:
             elif h["kind"] == "image" and ci["ack_seq"] == h["seq"] and not t.get("refreshing"):
                 # the tag has the image and acknowledged it before drawing: it is refreshing now
                 t["refreshing"] = {"image_id": h["image_id"], "since": time.time(), "kind": "image"}
+
+    def _fw_applied(self, t, running):
+        """The first boot after a tag started applying firmware: it took, or the tag is still on the old version (the
+        update was not applied: say so, and send it once more if the library has it)."""
+        a = t.pop("fw_applying")
+        if running == a["version"]:
+            t.pop("fw_retry", None)
+            return
+        self.event(t["mac"], "firmware %04x was not applied: the tag still runs %04x" % (a["version"], running),
+                   kind="image", level="warn")
+        if a.get("retried"):
+            return
+        u = self.tag_fw_update(t)
+        if u and not u["blocked"] and int(u["version"], 16) == a["version"] and \
+                not any(q["kind"] == "firmware" for q in t.get("queue") or []):
+            try:
+                self.set_firmware_file(t["mac"], u["id"])
+            except ValueError as e:
+                self.event(t["mac"], "firmware %04x not sent again: %s" % (a["version"], e), kind="image")
+                return
+            t["fw_retry"] = a["version"]
+            self.event(t["mac"], "firmware %04x sent again" % a["version"], kind="queue")
 
     def _command_done(self, t, h):
         mac = t["mac"]
@@ -1321,7 +1348,9 @@ class Coordinator:
         with self.lock:
             wanted, own = self._fw_wanted()
             allowed = set(self.state.get("fw_domains", []))
-            own = [(u, b) for u, b in own.items() if tagfirmware.domain(u) in allowed]
+            # a tag's URL that is a source already is fetched with the sources; others need their domain allowed
+            own = [(u, b) for u, b in own.items() if tagfirmware.domain(u) in allowed
+                   and not any(tagfirmware.same_source(u, s) for s in srcs)]
         self.state["fw_last_check"] = time.time()
         rep = self.fwlib.fetch(srcs)
         trep = (self.tagfw.fetch(srcs, wanted) if wanted else []) + (self.tagfw.fetch(own) if own else [])
@@ -1396,9 +1425,11 @@ class Coordinator:
         for f in files:
             f["version_hex"] = "%04X" % f["version"] if "version" in f else None
             f["blocked"] = None if f.get("error") else tagfirmware.check(f, ap_v)
-        return {"files": files, "sources": self.state.get("fw_sources", []),
+        srcs = self.state.get("fw_sources", [])
+        return {"files": files, "sources": srcs,
                 "tag_urls": [{"url": u, "domain": tagfirmware.domain(u), "allowed": tagfirmware.domain(u) in ok_,
-                              "tags": len(m)} for u, m in sorted(urls.items())],
+                              "tags": len(m), "in_sources": any(tagfirmware.same_source(u, s) for s in srcs)}
+                             for u, m in sorted(urls.items())],
                 "domains": sorted(ok_), "auto_check": self.state.get("fw_auto_check", True),
                 "last_check": self.state.get("fw_last_check"),
                 "last_fetch": self.tagfw.last_fetch}

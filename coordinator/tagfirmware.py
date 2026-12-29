@@ -225,5 +225,11 @@ class Library:
         return report
 
 
+def same_source(a, b):
+    """Two source URLs for the same place (case and a trailing slash or /releases don't matter)."""
+    n = lambda u: re.sub(r"(/releases)?/*$", "", (u or "").strip().lower())  # noqa: E731
+    return n(a) == n(b)
+
+
 def domain(url):
     return (urllib.parse.urlparse(url or "").hostname or "").lower()

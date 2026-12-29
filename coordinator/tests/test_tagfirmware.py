@@ -140,13 +140,55 @@ class TestCoordinator(unittest.TestCase):
         self.assertEqual(fw["version"], 0x20)
         self.assertEqual(t["queue"][-1]["kind"], "firmware")
 
+    def checkin(self, fw, flags=0, ack=None):
+        import aplink
+        import proto
+        from fakes import checkin_body, ev_checkin, tlv
+        t = self.c.tag(MAC)
+        self.ctr = getattr(self, "ctr", 200) + 1
+        self.c._on_event(self.l1, aplink.E_CHECKIN, ev_checkin(MAC, self.ctr, checkin_body(
+            fw=fw, flags=flags, ack=t.get("last_ack_seq", 0) if ack is None else ack, tlvs=tlv(4, b"\x21"))))
+        return proto
+
+    def apply(self):
+        """The tag acknowledges the queued firmware and says it applies it."""
+        import proto
+        t = self.c.tag(MAC)
+        h = [q for q in t["queue"] if q["kind"] == "firmware"][0]
+        self.checkin(0x1E, flags=proto.CI_OTA_APPLY, ack=h["seq"])
+        self.assertTrue(t.get("fw_applying"))
+
+    def test_not_applied_is_sent_once_more(self):
+        import proto
+        t = self.c.tag(MAC)
+        e = self.c.tagfw.add(zbs_image(ver=0x20))
+        self.c.set_firmware_file(MAC, e["id"])
+        self.apply()
+        self.checkin(0x1E, flags=proto.CI_BOOT)  # back on the old version: sent again, once
+        self.assertEqual(len([q for q in t["queue"] if q["kind"] == "firmware"]), 1)
+        self.apply()
+        self.checkin(0x1E, flags=proto.CI_BOOT)  # again not applied: only a warning now
+        self.assertFalse([q for q in t["queue"] if q["kind"] == "firmware"])
+        self.assertIsNotNone(self.c.tag_view(t)["fw_update"])  # the Update button stays
+        self.c.set_firmware_file(MAC, e["id"])  # by hand, and this time it takes
+        self.apply()
+        self.checkin(0x20, flags=proto.CI_BOOT)
+        self.assertNotIn("fw_applying", t)
+        self.assertNotIn("fw_retry", t)
+
     def test_defaults_domains_wanted(self):
         self.assertEqual(self.c.state["fw_sources"], coordinator.DEFAULT_FW_SOURCES)
         t = self.c.tag(MAC)
         t["info"]["ota_url"] = "https://example.org/fw/manifest.json"
         lib = self.c.tag_fw_library()
         self.assertEqual(lib["tag_urls"], [{"url": "https://example.org/fw/manifest.json", "domain": "example.org",
-                                            "allowed": False, "tags": 1}])
+                                            "allowed": False, "tags": 1, "in_sources": False}])
+        t["info"]["ota_url"] = "https://github.com/OpenEPaperLink/Tag_FW_ZBS243"  # a default source: no question
+        self.assertTrue(self.c.tag_fw_library()["tag_urls"][0]["in_sources"])
+        self.assertEqual(self.c._fw_wanted()[1], {"https://github.com/OpenEPaperLink/Tag_FW_ZBS243": {BUILD}})
+        self.assertTrue(tagfirmware.same_source("https://github.com/OpenEPaperLink/Tag_FW_ZBS243/releases/",
+                                                "https://github.com/openepaperlink/tag_fw_zbs243"))
+        t["info"]["ota_url"] = "https://example.org/fw/manifest.json"
         self.c.set_fw_domain("Example.org", True)
         self.assertTrue(self.c.tag_fw_library()["tag_urls"][0]["allowed"])
         with self.assertRaises(ValueError):

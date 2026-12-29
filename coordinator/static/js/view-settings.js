@@ -69,8 +69,9 @@ export function mount(el) {
   }).catch(() => {});
   const tagLib = () => get("/api/firmware/tag").then(lib => {
     $("#fwAuto").checked = lib.auto_check;
-    setHTML($("#fwTagUrls"), lib.tag_urls.length ? `<div class="small"><b>Suggested by your tags</b> (their own firmware URL). Fetching tells that server your address, so allow each domain once:</div>
-      ${lib.tag_urls.map(u => `<div class="row small"><span class="mono" style="flex:1;overflow-wrap:anywhere">${esc(u.url)}</span><span class="muted">${u.tags} tag(s)</span>
+    const tagUrls = lib.tag_urls.filter(u => !u.in_sources);  // a URL that is a source already needs nothing
+    setHTML($("#fwTagUrls"), tagUrls.length ? `<div class="small"><b>Suggested by your tags</b> (their own firmware URL). Fetching tells that server your address, so allow each domain once:</div>
+      ${tagUrls.map(u => `<div class="row small"><span class="mono" style="flex:1;overflow-wrap:anywhere">${esc(u.url)}</span><span class="muted">${u.tags} tag(s)</span>
         <button type="button" class="btn small ${u.allowed ? "" : "primary"}" data-dom="${esc(u.domain)}" data-allow="${u.allowed ? 0 : 1}">${u.allowed ? "Stop allowing " : "Allow "}${esc(u.domain)}</button></div>`).join("")}` : "");
     const files = lib.files.filter(f => !f.error);
     setHTML($("#tfList"), files.length ? `<table class="table"><thead><tr><th>build</th><th>version</th><th>from</th><th></th></tr></thead><tbody>${files.map(f => `<tr>

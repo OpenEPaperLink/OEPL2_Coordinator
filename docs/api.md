@@ -182,7 +182,7 @@ one (in place).
 | `GET /api/aps/firmware` | | `{files: [FwFile], aps: {mac: {marker, fw, compatible: [file id]}}, sources, last_fetch}` |
 | `PUT /api/aps/firmware/sources` | `{sources: [url]}` | release sources: GitHub repository, manifest `.json`, `.bin` URL (https) |
 | `POST /api/aps/firmware/fetch` | | check the sources now, for AP and tag firmware: `{report: [{source, new, errors, kind?}]}` (tag entries have `kind: "tag"`) |
-| `GET /api/firmware/tag` | | the tag firmware library: `{files: [{id, name, chip, build, version, version_hex, sha256, size, source, requires, blocked}], sources, tag_urls: [{url, domain, allowed, tags}], domains, auto_check, last_check, last_fetch}` |
+| `GET /api/firmware/tag` | | the tag firmware library: `{files: [{id, name, chip, build, version, version_hex, sha256, size, source, requires, blocked}], sources, tag_urls: [{url, domain, allowed, tags, in_sources}], domains, auto_check, last_check, last_fetch}` |
 | `POST /api/firmware/tag` | multipart `file` | add a file to the tag firmware library (checked as OEPL2 tag firmware for one of the chips) |
 | `DELETE /api/firmware/tag/{id}` | | remove a library file |
 | `PUT /api/firmware/domains` | `{domain, allowed}` | allow (or stop allowing) firmware from tags' own URLs (identify TLV 09) on a domain. A tag's URL is only used for that tag's own build |
