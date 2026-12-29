@@ -130,7 +130,7 @@ def setup(app, ctx):
         b = await body_json(req)
         try:
             c.set_ap(req.match_info["mac"], alias=b.get("alias"), rf_enabled=b.get("rf_enabled"),
-                     target=b.get("target"), tx_power=b.get("tx_power"))
+                     target=b.get("target"), tx_power=b.get("tx_power"), channel=b.get("channel"))
         except KeyError:
             return err("no such AP", 404)
         except ValueError as e:

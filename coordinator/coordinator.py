@@ -129,13 +129,14 @@ class Coordinator:
 
     # ---- APs
     def _pick_channel(self, mac):
-        """Every AP gets its own channel (a tag then talks to one AP at a time). Prefer 20, then the free channel
-        farthest from the used ones; with more than 4 APs, reuse the least used one."""
+        """Every AP gets its own channel (a tag then talks to one AP at a time). Prefer the network's channel (--channel,
+        default 20), then the free channel farthest from the used ones; with more than 4 APs, reuse the least used."""
         used = [c for m, c in self.state["ap_channels"].items() if m != mac]
         free = [c for c in proto.CHANNELS if c not in used]
         if free:
-            if 20 in free:
-                return 20
+            pref = self.state.get("channel") or 20
+            if pref in free:
+                return pref
             return max(free, key=lambda c: min([abs(c - u) for u in used] or [99]))
         return min(proto.CHANNELS, key=lambda c: used.count(c))
 
@@ -1804,12 +1805,26 @@ class Coordinator:
         raise ValueError("an AP behind TCP needs a link key: claim it over the network (right after switching it on), "
                          "or set it up on USB first and add it here with its link key")
 
-    def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None):
+    def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None, channel=None):
         with self.lock:
             aps = self._read_aps()
             if mac not in aps:
                 raise KeyError(mac)
             cfg = aps[mac]
+            ch_changed = False
+            if channel is not None:
+                try:
+                    channel = int(channel)
+                except (TypeError, ValueError):
+                    raise ValueError("a channel is a number")
+                if channel not in proto.CHANNELS:
+                    raise ValueError("channel must be one of %s" % ", ".join(map(str, proto.CHANNELS)))
+                other = [self.ap_name(m) for m, c in self.state["ap_channels"].items() if c == channel and m != mac]
+                if other:
+                    raise ValueError("channel %d is used by AP %s: every AP needs its own" % (channel, other[0]))
+                ch_changed = self.state["ap_channels"].get(mac) != channel
+                self.state["ap_channels"][mac] = channel
+                self._save()
             if alias is not None:
                 cfg["alias"] = str(alias).strip()[:40]
             if target is not None:
@@ -1845,6 +1860,13 @@ class Coordinator:
                     elif link.up:
                         link.reconnect(0.5)  # older AP firmware takes it only with a new session
                 self.event(None, "AP %s: TX power %d dBm" % (self.ap_name(mac), tx_power), kind="ap")
+            if ch_changed:
+                link = self.links.get(mac)
+                if link:
+                    link.channel = channel
+                    if link.up:
+                        link.reconnect(0.5)  # the channel goes with SESSION; its tags find it again by scanning
+                self.event(None, "AP %s: channel %d" % (self.ap_name(mac), channel), kind="ap")
             if rf_changed:
                 link = self.links.get(mac)
                 if link and link.up:

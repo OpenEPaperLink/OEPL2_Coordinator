@@ -9,6 +9,7 @@ The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release
   with claiming (OEPL2_Protocol spec/12).
 - **Firmware:** a tag URL that is already a firmware source needs no approval; an update that didn't apply is flagged
   and sent once more.
+- **AP channels:** a new AP prefers the network's channel (`--channel`); an AP's channel can be changed (`PATCH /api/aps/{mac}`).
 - EFR32MG21/MG24: chip names, and their update images in the AP firmware library (sent over the link).
 
 ## 2.2.0

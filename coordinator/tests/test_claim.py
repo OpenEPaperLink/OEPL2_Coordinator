@@ -78,5 +78,28 @@ class TestClaim(unittest.TestCase):
         self.assertEqual(len(aplink.claim_psk(*args)), 16)
 
 
+
+class TestChannel(unittest.TestCase):
+    def test_first_ap_takes_the_network_channel(self):
+        d = tempdata({})
+        try:
+            c = coordinator.Coordinator(d, channel=25)
+            self.assertEqual(c._pick_channel("02aa00fffe000009"), 25)
+            c.state["ap_channels"]["02aa00fffe000009"] = 25
+            self.assertNotEqual(c._pick_channel("02aa00fffe00000a"), 25)  # the next AP gets another one
+            with open(os.path.join(d, "aps.json"), "w") as f:
+                json.dump({"02aa00fffe00000a": {"name": "b", "target": "socket://127.0.0.1:9", "psk": "00" * 16}}, f)
+            c.state["ap_channels"]["02aa00fffe00000a"] = 15
+            with self.assertRaises(ValueError):
+                c.set_ap("02aa00fffe00000a", channel=25)  # taken by the first AP
+            with self.assertRaises(ValueError):
+                c.set_ap("02aa00fffe00000a", channel=11)  # not an OEPL2 channel
+            c.set_ap("02aa00fffe00000a", channel=26)
+            self.assertEqual(c.state["ap_channels"]["02aa00fffe00000a"], 26)
+            c.close()
+        finally:
+            cleanup(d)
+
+
 if __name__ == "__main__":
     unittest.main()
