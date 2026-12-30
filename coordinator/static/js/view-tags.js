@@ -3,7 +3,8 @@
 // Tags: cards or a compact list, search, filters (status, AP), the pairing window switch, drag-and-drop upload.
 import { post } from "./api.js";
 import { S } from "./store.js";
-import { $, agoSpan, badge, battery, tagBadge, esc, icon, isExpert, keyed, setHTML, showCodeState, sigBars, tagName, tickAgo, toast } from "./util.js";
+import { $, agoSpan, badge, battery, tagBadge, esc, fromHTML, icon, isExpert, keyed, setHTML, showCodeState, sigBars, tagName, tickAgo, toast } from "./util.js";
+import { modal } from "./dialogs.js";
 import { bindSummary, summaryHTML } from "./summary.js";
 import { openTag, runCommand } from "./tagdetail.js";
 import { openUpload } from "./upload.js";
@@ -108,27 +109,117 @@ function pendingHTML(t) {
     </div></div>`;
 }
 
+// ---- list columns: chosen, ordered and sized by the user, remembered in this browser (localStorage "tagCols")
+const COLS = [
+  { id: "img", label: "Image", w: 76, td: t => { const sh = shown(t); return sh.id ? `<img class="thumb" src="/api/images/${sh.id}.png" alt="" loading="lazy">` : `<span class="thumb none"></span>`; }, cls: "wide", nolabel: true },
+  { id: "name", label: "Name", w: 170, td: t => esc(tagName(t)), cls: "nm" },
+  { id: "mac", label: "MAC", w: 150, td: t => esc(t.mac), cls: "mono" },
+  { id: "type", label: "Type", w: 170, td: t => `${esc(t.type)}<div class="small muted">${esc(t.board)}</div>` },
+  { id: "hw", label: "Hardware", w: 150, td: t => esc(t.hw_name || "–"), off: true },
+  { id: "fw", label: "Firmware", w: 80, td: t => `<span class="mono">${esc(t.fw_hex || "–")}</span>${t.fw_update ? ` <span class="badge queued" title="${esc(t.fw_update.name)}">${esc(t.fw_update.version)}</span>` : ""}` },
+  { id: "build", label: "Build", w: 170, td: t => `<span class="mono small">${esc((t.info || {}).build || "–")}</span>`, off: true },
+  { id: "status", label: "Status", w: 110, td: t => tagBadge(t) },
+  { id: "channel", label: "Ch", w: 44, td: t => t.channel ?? "–" },
+  { id: "ap", label: "AP", w: 90, td: t => esc(t.ap_name || "–") },
+  { id: "seen", label: "Last seen", w: 90, td: t => agoSpan(t.last_seen) },
+  { id: "signal", label: "Signal", w: 80, td: t => sigBars(t.signal, true) },
+  { id: "rssi", label: "RSSI", w: 90, td: t => t.rssi != null ? `${t.rssi} / ${t.tag_rssi ?? "–"}` : "–", title: "tag→AP / AP→tag, dBm", off: true },
+  { id: "battery", label: "Battery", w: 90, td: t => battery(t.battery) },
+  { id: "mv", label: "Voltage", w: 70, td: t => t.battery_mv ? (t.battery_mv / 1000).toFixed(2) + " V" : "–", off: true },
+  { id: "interval", label: "Interval", w: 70, td: t => t.effective_interval ? t.effective_interval + " s" : "–", off: true },
+  { id: "boot", label: "Last boot", w: 150, td: t => t.last_boot ? `${agoSpan(t.last_boot)}<div class="small muted">${esc(t.last_reset_reason || "")}</div>` : "–", off: true },
+  { id: "queue", label: "Queue", w: 60, td: t => t.queue.length ? `<span class="badge queued">${t.queue.length}</span>` : "–" },
+];
+const COL = Object.fromEntries(COLS.map(c => [c.id, c]));
+
+function loadCols() {
+  let c = null;
+  try { c = JSON.parse(localStorage.getItem("tagCols")); } catch (e) { /* default */ }
+  const shownIds = c && Array.isArray(c.shown) ? c.shown.filter(id => COL[id]) : COLS.filter(x => !x.off).map(x => x.id);
+  return { shown: shownIds.length ? shownIds : ["name"], widths: (c && c.widths) || {} };
+}
+let cols = loadCols();
+function saveCols() { localStorage.setItem("tagCols", JSON.stringify(cols)); }
+const colW = id => cols.widths[id] || COL[id].w;
+const colsKey = () => cols.shown.join(",");
+
 function rowHTML(t) {
-  const sh = shown(t);
-  const q = t.queue.length;
-  return `<tr class="click" data-mac="${esc(t.mac)}" data-act="detail">
-    <td class="wide">${sh.id ? `<img class="thumb" src="/api/images/${sh.id}.png" alt="" loading="lazy">` : `<span class="thumb none"></span>`}</td>
-    <td data-l="Name" class="nm">${esc(tagName(t))}</td>
-    <td data-l="MAC" class="mono">${esc(t.mac)}</td>
-    <td data-l="Type">${esc(t.type)}<div class="small muted">${esc(t.board)}</div></td>
-    <td data-l="Status">${tagBadge(t)}</td>
-    <td data-l="Channel">${t.channel ?? "–"}</td>
-    <td data-l="AP">${esc(t.ap_name || "–")}</td>
-    <td data-l="Last seen">${agoSpan(t.last_seen)}</td>
-    <td data-l="Signal">${sigBars(t.signal, true)}</td>
-    <td data-l="Battery">${battery(t.battery)}</td>
-    <td data-l="Queue">${q ? `<span class="badge queued">${q}</span>` : "–"}</td></tr>`;
+  return `<tr class="click" data-mac="${esc(t.mac)}" data-act="detail">${cols.shown.map(id => {
+    const c = COL[id];
+    return `<td${c.nolabel ? "" : ` data-l="${esc(c.label)}"`}${c.cls ? ` class="${c.cls}"` : ""}>${c.td(t)}</td>`;
+  }).join("")}</tr>`;
+}
+
+function headHTML() {
+  return `<colgroup>${cols.shown.map(id => `<col data-col="${id}" style="width:${colW(id)}px">`).join("")}</colgroup>
+    <thead><tr>${cols.shown.map(id => `<th data-col="${id}"${COL[id].title ? ` title="${esc(COL[id].title)}"` : ""}>${COL[id].nolabel ? "" : esc(COL[id].label)}<span class="colgrip" data-grip="${id}" title="Drag to resize; double-click for the default width"></span></th>`).join("")}</tr></thead>`;
+}
+
+function tableWidth() { return cols.shown.reduce((a, id) => a + colW(id), 0); }
+
+function openColumns(ctx) {
+  const body = fromHTML(`<div class="stack">
+    <p class="small muted" style="margin:0">Columns of the list view, in this browser. Drag a column's right edge in the header to resize it.</p>
+    <div class="colpick">${COLS.map(c => `<label class="check"><input type="checkbox" data-c="${c.id}" ${cols.shown.includes(c.id) ? "checked" : ""}> ${esc(c.label)}</label>`).join("")}</div></div>`);
+  modal({
+    title: "Columns", body,
+    buttons: [{ text: "Default columns and widths", onClick: d => { localStorage.removeItem("tagCols"); cols = loadCols(); d.close(); rebuild(ctx); } },
+              { text: "Done", cls: "primary" }],
+  });
+  body.addEventListener("change", e => {
+    const id = e.target.dataset.c;
+    if (!id) return;
+    if (e.target.checked) cols.shown = COLS.map(c => c.id).filter(x => x === id || cols.shown.includes(x));
+    else if (cols.shown.length > 1) cols.shown = cols.shown.filter(x => x !== id);
+    else e.target.checked = true;
+    saveCols();
+    rebuild(ctx);
+  });
+}
+
+function rebuild(ctx) {
+  const main = $("#tagsMain");
+  if (main) { main.innerHTML = ""; main._h = undefined; }
+  update(ctx, "all");
+}
+
+// resizing: pointer drag on a header grip changes that column's <col> width
+function bindResize(main) {
+  main.addEventListener("pointerdown", e => {
+    const g = e.target.closest("[data-grip]");
+    if (!g) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = g.dataset.grip, table = g.closest("table"), col = table.querySelector(`col[data-col="${id}"]`);
+    const x0 = e.clientX, w0 = colW(id);
+    g.setPointerCapture(e.pointerId);
+    const move = ev => {
+      cols.widths[id] = Math.max(36, Math.round(w0 + ev.clientX - x0));
+      col.style.width = cols.widths[id] + "px";
+      table.style.width = tableWidth() + "px";
+    };
+    const up = () => { g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up); saveCols(); };
+    g.addEventListener("pointermove", move);
+    g.addEventListener("pointerup", up);
+  });
+  main.addEventListener("dblclick", e => {
+    const g = e.target.closest("[data-grip]");
+    if (!g) return;
+    delete cols.widths[g.dataset.grip];
+    saveCols();
+    const table = g.closest("table");
+    table.querySelector(`col[data-col="${g.dataset.grip}"]`).style.width = colW(g.dataset.grip) + "px";
+    table.style.width = tableWidth() + "px";
+  });
+  // a click on a grip must not open the tag (the header has no data-mac, but be safe)
+  main.addEventListener("click", e => { if (e.target.closest("[data-grip]")) e.stopPropagation(); }, true);
 }
 
 export function mount(el, ctx) {
   el.innerHTML = `<div class="summary" id="sum"></div>
     <div class="toolbar">
       <div class="seg" id="layout"><button data-l="grid">${icon("grid")}Cards</button><button data-l="list">${icon("list")}List</button></div>
+      <button class="btn small" id="colBtn" title="Choose the list's columns">${icon("columns")}Columns</button>
       <div class="row" id="filters">${FILTERS.map(([k, l]) => `<button class="chip" data-f="${k}">${l}</button>`).join("")}</div>
       <span id="apchip"></span>
       <span class="spacer"></span>
@@ -170,7 +261,9 @@ export function mount(el, ctx) {
   });
   oepl1.bindBox($("#oepl1box", el), () => update(ctx, "oepl1"));
   oepl1.bindPanel($("#oepl1Panel", el));
+  $("#colBtn", el).addEventListener("click", () => openColumns(ctx));
   const main = $("#tagsMain", el);
+  bindResize(main);
   main.addEventListener("click", e => onClick(e, ctx));
   main.addEventListener("input", e => {
     if (!e.target.matches("[data-code]")) return;
@@ -254,6 +347,7 @@ export function update(ctx, what) {
   oepl1.render();
   for (const b of document.querySelectorAll("#layout [data-l]")) b.classList.toggle("on", b.dataset.l === layout);
   for (const b of document.querySelectorAll("#filters [data-f]")) b.classList.toggle("on", b.dataset.f === filter);
+  $("#colBtn").hidden = layout !== "list";
   const ap = ctx.params.get("ap");
   const apObj = ap && S.aps.get(ap);
   setHTML($("#apchip"), ap ? `<button class="chip on" data-clear>AP: ${esc(apObj ? apObj.name : ap)} ✕</button>` : "");
@@ -275,9 +369,9 @@ export function update(ctx, what) {
   }
   if (layout === "list") {
     let tb = main.querySelector("tbody");
-    if (!tb) {
-      main.innerHTML = `<div class="panel"><div class="body flush"><table class="list"><thead><tr><th></th><th>Name</th><th>MAC</th><th>Type</th><th>Status</th>
-        <th>Ch</th><th>AP</th><th>Last seen</th><th>Signal</th><th>Battery</th><th>Queue</th></tr></thead><tbody></tbody></table></div></div>`;
+    if (!tb || main.dataset.cols !== colsKey()) {
+      main.innerHTML = `<div class="panel"><div class="body flush hscroll"><table class="list sized" style="width:${tableWidth()}px">${headHTML()}<tbody></tbody></table></div></div>`;
+      main.dataset.cols = colsKey();
       main._h = undefined;
       tb = main.querySelector("tbody");
     }

@@ -95,10 +95,10 @@ def setup(app, ctx):
         t = tag_or_404(req)
         b = await body_json(req)
         cmd = b.get("cmd")
-        if cmd not in ("unpair", "reboot", "forget", "cancel_image", "identify", "scan", "set_mac", "rf_wake", "redraw", "measure", "clean", "led"):
+        if cmd not in ("unpair", "reboot", "forget", "cancel_image", "identify", "scan", "set_mac", "rf_wake", "redraw", "measure", "clean", "led", "storage"):
             return err("unknown command")
         try:
-            item = c.command(t["mac"], cmd, {k: b[k] for k in ("mac", "on", "icons", "flashes", "seconds", "until_press")
+            item = c.command(t["mac"], cmd, {k: b[k] for k in ("mac", "on", "icons", "flashes", "seconds", "until_press", "forget_after")
                                               if k in b})
         except (ValueError, KeyError) as e:
             return err(e.args[0] if e.args else str(e))

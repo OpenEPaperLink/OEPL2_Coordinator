@@ -5,7 +5,7 @@
 import { del, get, patch, post } from "./api.js";
 import { confirmDialog, formDialog, modal } from "./dialogs.js";
 import { S } from "./store.js";
-import { $, agoSpan, badge, esc, fromHTML, icon, keyed, setHTML, toast } from "./util.js";
+import { $, agoSpan, badge, esc, fromHTML, icon, isExpert, keyed, setHTML, toast } from "./util.js";
 import { bindSummary, summaryHTML } from "./summary.js";
 import { apFirmwareDialog, flashPanel, libraryDialog, otaHTML } from "./apfw.js";
 import { openChannels } from "./chanscan.js";
@@ -19,6 +19,7 @@ function txHTML(a) {
 }
 
 function apHTML(a) {
+  const ex = isExpert();  // TX power, radio switch and link pause are expert controls (shown anyway while they are off/paused, to undo)
   const status = a.paused ? badge("rfoff", "link paused") : !a.up ? badge("offline", "offline") : a.rf_enabled ? badge("online", "online") : badge("rfoff", "RF off");
   return `<div class="apcard" data-mac="${esc(a.mac)}">
     <div class="ttl"><b title="${esc(a.name)}">${esc(a.name)}</b>${a.on_trial ? badge("trial", "on trial") : ""}${status}</div>
@@ -31,19 +32,19 @@ function apHTML(a) {
       <div><span>Tag keys</span>${a.max_tags ? `${a.keys} / ${a.max_tags}` : a.keys}</div>
       <div><span>Image cache</span>${a.chunk_cache_kb ? a.chunk_cache_kb + " KB" : "–"}</div>
       <div><span>Free memory</span>${a.free_heap ? Math.round(a.free_heap / 1024) + " KB" : "–"}</div>
-      <div><span>TX power</span>${txHTML(a)}</div>
+      <div><span>TX power</span>${ex ? txHTML(a) : (a.tx_power ?? 10) + " dBm"}</div>
     </div>
     ${otaHTML(a)}
     ${!a.up && a.error && !a.paused ? `<div class="err">${esc(a.error)}</div>` : ""}
     <div class="row">
-      <label class="switch" title="Switch the AP's radio off: it stops answering tags at once, and they move to another AP.">
-        <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>
+      ${ex || !a.rf_enabled ? `<label class="switch" title="Switch the AP's radio off: it stops answering tags at once, and they move to another AP.">
+        <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>` : ""}
       <span class="spacer"></span>
       <button class="btn small" data-act="firmware" ${a.up ? "" : "disabled"}>Firmware…</button>
       <button class="btn small" data-act="channels" ${a.up && a.scan_capable ? "" : `disabled title="${a.up ? "needs AP firmware 030D or later" : "the AP is offline"}"`}>Channels…</button>
       <button class="btn small" data-act="rename">Rename</button>
       <button class="btn small" data-act="move">Change path</button>
-      <button class="btn small" data-act="pause" title="Close the link to this AP and stop connecting to it, e.g. while another program uses its port (a bootloader recovery). It keeps its key and settings.">${a.paused ? "Resume link" : "Pause link"}</button>
+      ${ex || a.paused ? `<button class="btn small" data-act="pause" title="Close the link to this AP and stop connecting to it, e.g. while another program uses its port (a bootloader recovery). It keeps its key and settings.">${a.paused ? "Resume link" : "Pause link"}</button>` : ""}
       <button class="btn small danger" data-act="remove">Remove</button>
     </div></div>`;
 }

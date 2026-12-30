@@ -89,6 +89,45 @@ class TestBridge(unittest.TestCase):
         self.assertIn("Migrated from OEPL1", t["note"])
         self.assertNotIn(OLD, self.c.state["oepl1"])
 
+    def test_offer_survives_restart(self):
+        self.c.oepl1.set_enabled(True)
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(OLD, hw=0x01))
+        m = self.c.oepl1.migrate(OLD)
+        self.c._save()
+        c2 = coordinator.Coordinator(self.d)  # a restart: blobs are gone from memory
+        c2._stop = True
+        l = FakeLink("02aa00fffe000001", fw=0x0305)
+        c2.links = {"02aa00fffe000001": l}
+        c2.oepl1.on_ready(l)
+        offer = l.of(oepl1.M_OEPL1_OFFER)[-1]
+        self.assertEqual(struct.unpack("<I", offer[8:12])[0], m["image_id"])  # offered again, same image
+        c2._on_event(l, oepl1.E_OEPL1_NEED, proto.mac_bytes(OLD) + struct.pack("<IB", m["image_id"], 0))
+        self.assertEqual(len(l.of(oepl1.M_OEPL1_DATA)), 4)
+
+    def test_remove_and_clear(self):
+        self.c.oepl1.set_enabled(True)
+        other = "0000027700112244"
+        for m in (OLD, other):
+            self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(m, hw=0x01))
+        self.c.oepl1.migrate(OLD)
+        with self.assertRaises(ValueError):       # being migrated: cancel first
+            self.c.oepl1.remove(OLD)
+        self.assertEqual(self.c.oepl1.remove(), 1)  # clear keeps the busy one
+        self.assertEqual(list(self.c.state["oepl1"]), [OLD])
+        self.c.oepl1.cancel(OLD, quiet=True)
+        self.c.oepl1.remove(OLD)
+        self.assertEqual(self.c.state["oepl1"], {})
+        with self.assertRaises(KeyError):
+            self.c.oepl1.remove(OLD)
+
+    def test_variant_choice(self):
+        self.c.oepl1.set_enabled(True)
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(OLD, hw=0x00))
+        v = [r for r in self.c.oepl1.view() if r["mac"] == OLD][0]
+        self.assertEqual([c["build"] for c in v["choices"]], ["M2_ZBS_16_SSDVAR_152_BWR", "M2_ZBS_16_SSDVAR2_152_BWR"])
+        self.assertEqual(self.c.oepl1.check(OLD, "M2_ZBS_16_SSDVAR2_152_BWR")[0], "M2_ZBS_16_SSDVAR2_152_BWR")
+        self.assertIsNone(self.c.oepl1.check(OLD, "M2_ZBS_29_SSDVAR_BWR")[0])  # not a build for this board
+
     def test_m3_unchanged(self):
         """Solum M3 (nRF52811): the image goes out as it is, after the nrf52811 check; no magic, no 0xF000 limit."""
         m3 = "000007000a0b0c9a"

@@ -2,7 +2,23 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
-## Unreleased
+## 2.3.0
+
+- **Storage mode** (tags with feature bit 9: ZBS243 0022, 88MZ100 0113, nRF52811 0227 and later): *Storage mode…* in
+  the tag drawer. The tag confirms, forgets its pairing, blanks its screen and sleeps until its battery is removed;
+  the coordinator forgets it at the confirmation.
+- **Forget** asks first whether to unpair: *Send unpair first* and *Only forget when the tag confirmed* (both on). The
+  record then goes at the confirmation, or after a day; *Forget now* in the drawer meanwhile.
+- **Tag list:** choose the columns (firmware, build, hardware, RSSI, voltage, interval, last boot and more), drag a
+  column edge to resize; remembered in the browser.
+- **OEPL1 list:** remove a tag, or *Clear list*; *Migrate to OEPL2* lets you choose the 1.54" variant (standard or
+  SSDVAR2, the 8-pixel offset), with a warning that a wrong choice may need a programmer.
+- **OEPL1 migration:** an offer survives a coordinator restart; the log says when an AP fetches blocks or refuses.
+- **Send an image** (was *Send a picture*): paste an image with Ctrl+V while the dialog is open.
+- The search box keeps a search per page; *Debug bundle* is a button; expert mode also hides an AP's TX power, radio
+  switch and link pause; the settings panels flow in columns.
+- **AP links:** no reconnect back-off for 3 minutes after an AP reboot (new AP firmware must see a session soon).
+- An unanswered DISCOVER from a tag whose key the AP holds is not reported as "did not know this tag".
 
 - **Channel measurement** (AP firmware 030D and later): *Channels…* on an AP card shows how busy every channel is,
   split into Zigbee-like and Thread-like 802.15.4 traffic, other OEPL2 networks and something else (Wi-Fi and the

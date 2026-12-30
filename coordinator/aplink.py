@@ -269,6 +269,8 @@ def claim(target, name=None, timeout=5):
 
 
 # ---- the link -----------------------------------------------------------------------------------------------------
+REBOOT_FAST_S = 180  # after "AP rebooting": no backoff for this long (an AP's new firmware must see a session in 120 s)
+
 class APLink(threading.Thread):
     """One AP. on_ready(link) after SESSION/AP_READY, on_event(link, type, payload), on_down(link)."""
 
@@ -414,6 +416,7 @@ class APLink(threading.Thread):
 
     def run(self):
         backoff = 1
+        fast_until = 0.0  # after an AP reboot we asked for: retry every second (its new firmware is on trial for 120 s)
         while not self._stop:
             if self.paused:  # not even a connection attempt: those bytes would land in whatever has the port now
                 self.last_error = "link paused"
@@ -468,6 +471,7 @@ class APLink(threading.Thread):
                         raise ConnectionError("AP silent for 20 s")
                     if self._drop:
                         self._drop = False
+                        fast_until = time.monotonic() + REBOOT_FAST_S
                         raise ConnectionError("reconnecting (AP rebooting)")
                     if self.paused:
                         raise ConnectionError("link paused")
@@ -483,6 +487,8 @@ class APLink(threading.Thread):
                 self.stream.close()
             if was_up:
                 self.on_down(self)
+            if time.monotonic() < fast_until:
+                backoff = 1  # no doubling while the AP comes back from a reboot
             until = time.monotonic() + backoff
             while time.monotonic() < until and not self.paused and not self._stop:
                 time.sleep(0.25)

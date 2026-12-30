@@ -48,7 +48,7 @@ export function mount(el) {
       <div class="body flush" id="tfList"></div></div>
     <div class="panel"><header><h3>Expert mode</h3><span class="small muted">this browser</span></header>
       <div class="body stack">
-        <p class="small muted" style="margin:0">Shows the diagnostic tag commands (identify, scan for the best AP, reboot, redraw, change MAC, RF wake) and the raw check-in and identify data on the tag page. Everyday use doesn't need them.</p>
+        <p class="small muted" style="margin:0">Shows the diagnostic tag commands (identify, scan for the best AP, reboot, redraw, change MAC, RF wake), the raw check-in and identify data on the tag page, and the access points' TX power, radio switch and link pause. Everyday use doesn't need them.</p>
         <label class="switch"><input type="checkbox" id="expertOn"><span class="track"></span><span>Show expert options</span></label>
       </div></div>
     <div class="panel"><header><h3>About</h3><span class="spacer"></span><a class="btn small" href="/api/debug-bundle" download title="Versions, APs, all tags, recent activity and log, keys removed: attach it to a bug report">Debug bundle</a></header><div class="body" id="about"></div></div>

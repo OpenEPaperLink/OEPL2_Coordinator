@@ -17,6 +17,10 @@ const VIEWS = { dashboard, tags, aps, activity, settings };
 const NAV = [["dashboard", "Dashboard", "dash"], ["aps", "Access points", "ap"], ["tags", "Tags", "tag"],
              ["activity", "Activity", "act"], ["settings", "Settings", "cog"]];
 export const ctx = { q: "", params: new URLSearchParams(), view: null, go };
+// the search box filters the page it is on; each page keeps its own search (switching pages doesn't carry it over)
+const SEARCHABLE = { tags: "Search tags by name, MAC, type or AP", aps: "Search access points by name, MAC, path or chip",
+  activity: "Search activity" };
+const qBy = {};
 
 export function go(name, params) {
   const qs = params ? "?" + new URLSearchParams(params).toString() : "";
@@ -37,6 +41,11 @@ function route() {
   const v = VIEWS[name];
   ctx.params = r.params;
   if (ctx.view !== name) {
+    const search = $("#search");
+    if (SEARCHABLE[ctx.view]) qBy[ctx.view] = search.value;
+    search.value = qBy[name] || "";
+    ctx.q = search.value.trim().toLowerCase();
+    search.placeholder = SEARCHABLE[name] || SEARCHABLE.tags;
     ctx.view = name;
     const el = $("#content");
     el.innerHTML = "";
@@ -112,7 +121,7 @@ async function init() {
   const search = $("#search");
   search.addEventListener("input", () => {
     ctx.q = search.value.trim().toLowerCase();
-    if (!["tags", "aps", "activity"].includes(ctx.view)) go("tags");
+    if (!SEARCHABLE[ctx.view]) { qBy.tags = search.value; go("tags"); }
     else VIEWS[ctx.view].update(ctx, "search");
   });
   search.addEventListener("keydown", e => { if (e.key === "Escape") { search.value = ""; search.dispatchEvent(new Event("input")); } });

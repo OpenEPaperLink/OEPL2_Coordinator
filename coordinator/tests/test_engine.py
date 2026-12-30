@@ -224,3 +224,51 @@ class TestEngine(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestForgetAfterUnpair(Base):
+    def test_confirmed(self):
+        item = self.c.command(MAC, "unpair", {"forget_after": "confirmed"})
+        self.assertEqual(item["label"], "unpair, then forget")
+        fp = self.c.tag(MAC)["forget_pending"]
+        self.assertEqual(fp["mode"], "confirmed")
+        self.assertGreater(fp["until"], time.time() + 23 * 3600)
+        self.c._tick()
+        self.assertIsNotNone(self.c.tag(MAC))        # waits for the tag
+        self.checkin(sent=item["seq"])                # the tag took the unpair
+        self.assertIsNone(self.c.tag(MAC))
+        self.assertTrue(self.l1.of(aplink.M_TAG_DEL))
+
+    def test_deadline(self):
+        self.c.command(MAC, "unpair", {"forget_after": "sent"})
+        self.c.tag(MAC)["forget_pending"]["until"] = time.time() - 1
+        self.c._tick()
+        self.assertIsNone(self.c.tag(MAC))
+
+    def test_cancel_keeps_tag(self):
+        item = self.c.command(MAC, "unpair", {"forget_after": "confirmed"})
+        self.c.cancel_item(MAC, item["id"])
+        self.assertNotIn("forget_pending", self.c.tag(MAC))
+
+    def test_bad_mode(self):
+        with self.assertRaises(ValueError):
+            self.c.command(MAC, "unpair", {"forget_after": "soon"})
+
+
+class TestStorage(Base):
+    def test_needs_feature(self):
+        with self.assertRaises(ValueError):
+            self.c.command(MAC, "storage")
+
+    def test_forgotten_at_ack(self):
+        self.c.tag(MAC)["info"]["features"] = ["storage"]
+        item = self.c.command(MAC, "storage")
+        self.assertEqual(bytes.fromhex(item["bytes"]), bytes([13]))
+        self.c.set_image(MAC, bytes(100), b"png")       # queued behind: must not be pushed once forgotten
+        self.checkin(sent=item["seq"])                   # carried to the tag, not yet acknowledged
+        self.assertIsNotNone(self.c.tag(MAC))
+        n_cmd = len(self.l1.of(aplink.M_CMD_SET))
+        self.checkin(ack=item["seq"])                    # the tag confirms
+        self.assertIsNone(self.c.tag(MAC))
+        self.assertTrue(self.l1.of(aplink.M_TAG_DEL))
+        self.assertEqual(len(self.l1.of(aplink.M_CMD_SET)), n_cmd)

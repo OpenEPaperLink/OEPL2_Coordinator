@@ -22,7 +22,7 @@ export function openUpload(mac, file = null) {
   let token = null, url = null, ctrl = null, seq = 0;
   const body = fromHTML(`<div class="up">
     <div class="stage" id="uStage">
-      <div class="drop" id="uDrop">Drop a picture here, or <button class="linkish" id="uPick" type="button">choose a file</button>.</div>
+      <div class="drop" id="uDrop">Drop an image here, paste one (Ctrl+V), or <button class="linkish" id="uPick" type="button">choose a file</button>.</div>
       <img id="uImg" alt="preview" hidden>
       <span class="busy" id="uBusy" hidden>rendering…</span>
       <span class="cap" id="uCap"></span>
@@ -42,11 +42,11 @@ export function openUpload(mac, file = null) {
       ${accents ? `<label class="check"><input type="checkbox" id="uAcc" checked> use the colour ink${accents > 1 ? "s" : ""}</label>` : ""}
       ${t.refresh ? `<label class="field" title="How the display refreshes for this picture. The tag still does a full refresh when its burn-in limit is reached.">Refresh<select class="input" id="uRef"><option value="">tag default (${esc(refreshChoiceLabel(t, t.refresh.choice))})</option>${refreshChoices(t).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("")}</select></label>` : ""}
       <label class="check"><input type="checkbox" id="uEnc" ${localStorage.getItem("encrypt") === "1" ? "checked" : ""}> encrypt in transit</label>
-      <div class="row"><button class="btn small" id="uReset" type="button">Reset adjustments</button><button class="btn small" id="uOther" type="button" hidden>Other picture…</button></div>
+      <div class="row"><button class="btn small" id="uReset" type="button">Reset adjustments</button><button class="btn small" id="uOther" type="button" hidden>Other image…</button></div>
     </div></div>`);
   const d = modal({
-    title: "Send a picture to " + tagName(t), body, wide: true,
-    onClose: () => { if (url) URL.revokeObjectURL(url); if (ctrl) ctrl.abort(); },
+    title: "Send an image to " + tagName(t), body, wide: true,
+    onClose: () => { if (url) URL.revokeObjectURL(url); if (ctrl) ctrl.abort(); document.removeEventListener("paste", onPaste); },
     buttons: [{ text: "Cancel" }, { text: "Send to tag", cls: "primary", id: "uSend", onClick: (dd, btn) => send(dd, btn) }],
   });
   const sendBtn = $("#uSend", d);
@@ -93,7 +93,7 @@ export function openUpload(mac, file = null) {
 
   async function useFile(f) {
     if (!f) return;
-    if (!f.type.startsWith("image/")) { toast("That is not a picture.", "error"); return; }
+    if (!f.type.startsWith("image/")) { toast("That is not an image.", "error"); return; }
     const fd = new FormData();
     fd.append("file", f);
     $("#uBusy", d).hidden = false;
@@ -112,7 +112,7 @@ export function openUpload(mac, file = null) {
       const ref = $("#uRef", d) ? $("#uRef", d).value : "";
       await post(`/api/tags/${mac}/image`, Object.assign({ token, options: opts(), encrypt: $("#uEnc", d).checked ? "1" : "0" }, ref ? { refresh: ref } : {}));
       localStorage.setItem("encrypt", $("#uEnc", d).checked ? "1" : "0");
-      toast("Picture queued for " + tagName(t) + ".");
+      toast("Image queued for " + tagName(t) + ".");
       dd.close();
     } catch (e) { toast(e.message, "error"); btn.disabled = false; }
   }
@@ -134,6 +134,17 @@ export function openUpload(mac, file = null) {
   stage.addEventListener("dragover", e => { e.preventDefault(); $("#uDrop", d).classList.add("drag"); });
   stage.addEventListener("dragleave", () => $("#uDrop", d).classList.remove("drag"));
   stage.addEventListener("drop", e => { e.preventDefault(); $("#uDrop", d).classList.remove("drag"); useFile(e.dataTransfer.files[0]); });
+  // paste an image from the clipboard (a screenshot, an image copied in a browser or an image editor)
+  function onPaste(e) {
+    if (e.target.closest && e.target.closest("input[type=text], input:not([type]), textarea")) return;
+    const items = [...((e.clipboardData && e.clipboardData.items) || [])];
+    const it = items.find(i => i.kind === "file" && i.type.startsWith("image/"));
+    if (!it) { if (items.length) toast("The clipboard holds no image.", "error"); return; }
+    e.preventDefault();
+    const f = it.getAsFile();
+    useFile(new File([f], f.name && f.name !== "image.png" ? f.name : "pasted." + (f.type.split("/")[1] || "png"), { type: f.type }));
+  }
+  document.addEventListener("paste", onPaste);
   sync();
   if (file) useFile(file);
 }

@@ -53,6 +53,12 @@ KEY_FILL = 0.75            # an AP gets keys up to this share of its tag table a
 STATS_PERIOD = 60
 
 
+# "unpair, then forget": with forget_after "sent" the record goes after this many check-in intervals (at least
+# FORGET_WAIT_MIN s) even without the tag's confirmation
+FORGET_WAIT_INTERVALS = 3
+FORGET_WAIT_MIN = 120
+FORGET_CONFIRM_MAX = 24 * 3600  # with "confirmed": forgotten anyway after a day without the tag's confirmation
+
 class Coordinator:
     def __init__(self, datadir, channel=None, bus=None):
         self.datadir = datadir
@@ -481,7 +487,13 @@ class Coordinator:
             answered = p[10]
             self._seen(t, link, rssi, lqi)
             if not answered and t["state"] == "paired" and t.get("key"):
-                self.event(mac, "AP %s did not know this tag: giving it the key" % self.ap_name(ap), kind="ap")
+                # answered = 0 when the AP has no key for the tag OR when its AP_HERE could not be sent (CCA busy,
+                # radio refused): the event does not tell which. Keys we pushed this session are most likely there
+                if mac in self.ap_keys.get(ap, set()):
+                    self.event(mac, "AP %s did not answer this tag's DISCOVER although it should hold its key (its "
+                               "answer could not be sent?): sending the key again" % self.ap_name(ap), kind="ap")
+                else:
+                    self.event(mac, "AP %s did not know this tag: giving it the key" % self.ap_name(ap), kind="ap")
                 self._push_tag(t, [link])
                 self._push_cmd(t, [link])
         elif et == aplink.E_HEARD:
@@ -869,6 +881,11 @@ class Coordinator:
         self.event(mac, "%s delivered" % h.get("label", h["name"]), kind="queue")
         if h["name"] == "led":
             self._led_acked(t, h)
+        if h["name"] == "storage":
+            self.event(mac, "storage mode confirmed: the tag forgets its key, blanks its screen and sleeps until its "
+                            "power is removed; forgetting it here", kind="tag")
+            self._forget(t)
+            return
         if h["name"] == "unpair":
             t["state"], t["key"] = "pending", None
             dropped = len(t.get("queue") or [])
@@ -881,6 +898,9 @@ class Coordinator:
                 self._send_all(aplink.M_TAG_DEL, proto.mac_bytes(mc["to"]))
             if dropped:
                 self.event(mac, "unpaired: %d queued item(s) dropped" % dropped, kind="queue")
+            if t.pop("forget_pending", None):
+                self.event(mac, "the tag confirmed the unpair: forgetting it", kind="tag")
+                self._forget(t)
         elif h["name"] == "set_mac":
             mc = t.get("mac_change")
             if mc:
@@ -957,7 +977,13 @@ class Coordinator:
         for mac, ij in list(self.ignored_joins.items()):
             if now - ij["last"] > IGNORED_JOIN_KEEP:
                 del self.ignored_joins[mac]
-        for t in self.state["tags"].values():
+        for t in list(self.state["tags"].values()):
+            fp = t.get("forget_pending")
+            if fp and fp.get("until") and now > fp["until"]:
+                self.event(t["mac"], "no unpair confirmation from the tag in time: forgetting it anyway (it may still "
+                                     "have its key: unpair it by hand if it comes back)", kind="tag", level="warn")
+                self._forget(t)
+                continue
             rf = t.get("refreshing")
             if rf and now - rf.get("since", 0) > tagmodel.REFRESH_TIMEOUT:
                 t.pop("refreshing", None)
@@ -1045,7 +1071,7 @@ class Coordinator:
             "nfc": bool(caps and caps & proto.CAP_NFC) if caps is not None else None,
             "nfc_info": dict(i.get("nfc") or {}, writable=bool(caps and caps & proto.CAP_NFC) and proto.supports(t, "nfc_write"),
                              last=t.get("nfc"), result=t.get("nfc_result")) if caps and caps & proto.CAP_NFC else None,
-            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure")},
+            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage")},
                              clean=bool((i.get("refresh") or {}).get("redraw_opts"))),
             "refresh": ({"modes": i["refresh"]["modes"], "sequence": i["refresh"]["sequence"],
                          "redraw_opts": i["refresh"]["redraw_opts"], "choice": t.get("refresh") or "auto",
@@ -1056,6 +1082,7 @@ class Coordinator:
             "expected_interval": tagmodel.expected_interval(t, eff),
             "epd_state": t.get("epd_state"), "note": t.get("note"),
             "mac_change": t.get("mac_change"), "previous_macs": t.get("previous_macs", []),
+            "forget_pending": t.get("forget_pending"),
             "info": i, "last_checkin": t.get("last_checkin"),
         }
         return d
@@ -1608,16 +1635,7 @@ class Coordinator:
             if t is None:
                 raise KeyError(mac)
             if cmd == "forget":
-                self.state["tags"].pop(mac, None)
-                self.accepts.pop(mac, None)
-                self.progress.pop(mac, None)
-                self._send_all(aplink.M_TAG_DEL, proto.mac_bytes(mac))
-                mc = t.get("mac_change")
-                if mc:
-                    self._send_all(aplink.M_TAG_DEL, proto.mac_bytes(mc["to"]))
-                self.event(mac, "forgotten", kind="tag")
-                self.bus.publish("tag_removed", {"mac": mac})
-                self._save()
+                self._forget(t)
                 return None
             if cmd == "cancel_image":
                 for it in [it for it in t.get("queue") or [] if it["kind"] in DATA_KINDS]:
@@ -1628,6 +1646,13 @@ class Coordinator:
             if cmd in self.COMMANDS:
                 item = {"kind": "command", "name": cmd, "label": self.LABELS[cmd],
                         "bytes": bytes([self.COMMANDS[cmd]]).hex(), "oneshot": cmd in cmdqueue.ONESHOT}
+                fa = args.get("forget_after") if cmd == "unpair" else None
+                if fa not in (None, "confirmed", "sent"):
+                    raise ValueError("forget_after: 'confirmed' (when the tag confirms the unpair) or 'sent' "
+                                     "(also after %d check-in intervals without a confirmation)" % FORGET_WAIT_INTERVALS)
+                if fa:
+                    item["args"] = {"forget_after": fa}
+                    item["label"] = "unpair, then forget"
             elif cmd == "set_mac":
                 if t.get("caps") is None:
                     raise ValueError("changing the MAC needs tag firmware 0010 or later (it reports capabilities)")
@@ -1666,6 +1691,12 @@ class Coordinator:
                 # pending until the tag acknowledges this very command: its time runs from then (_led_acked)
                 t["led"] = {"flashes": flashes, "seconds": secs, "until_press": press, "set_at": time.time(),
                             "until": None, "active": bool(flashes), "pending": True}
+            elif cmd == "storage":
+                if not proto.supports(t, "storage"):
+                    raise ValueError("this tag does not report storage mode (identify feature bit 9)")
+                # acknowledged before the tag acts on it: the record goes at the acknowledgement (_command_done)
+                item = {"kind": "command", "name": "storage", "label": "storage mode",
+                        "bytes": bytes([proto.CMD_STORAGE]).hex()}
             elif cmd == "measure":
                 if not proto.supports(t, "measure"):
                     raise ValueError("this tag does not report measuring on request (identify feature bit 8)")
@@ -1687,6 +1718,10 @@ class Coordinator:
             else:
                 raise ValueError("unknown command %r" % cmd)
             item = self._enqueue(t, item)
+            if (item.get("args") or {}).get("forget_after"):
+                wait = max(FORGET_WAIT_MIN, FORGET_WAIT_INTERVALS * (t.get("effective_interval") or t.get("interval") or 30))
+                t["forget_pending"] = {"item": item["id"], "mode": item["args"]["forget_after"], "queued": time.time(),
+                                       "until": time.time() + (wait if item["args"]["forget_after"] == "sent" else FORGET_CONFIRM_MAX)}
             if cmd == "led":
                 t["led"]["item"] = item["id"]
             if cmd == "set_mac" and not t.get("mac_change"):
@@ -1697,6 +1732,22 @@ class Coordinator:
             self.event(mac, "%s queued" % item["label"], kind="queue")
             self._save()
             return item
+
+    def _forget(self, t):
+        """Drop a tag's record, and its entries at every AP (both MACs during a MAC change)."""
+        mac = t["mac"]
+        self.state["tags"].pop(mac, None)
+        t["state"] = "forgotten"  # a caller still holding the record must not push anything for it any more
+        t["queue"] = []
+        self.accepts.pop(mac, None)
+        self.progress.pop(mac, None)
+        self._send_all(aplink.M_TAG_DEL, proto.mac_bytes(mac))
+        mc = t.get("mac_change")
+        if mc:
+            self._send_all(aplink.M_TAG_DEL, proto.mac_bytes(mc["to"]))
+        self.event(mac, "forgotten", kind="tag")
+        self.bus.publish("tag_removed", {"mac": mac})
+        self._save()
 
     def cancel_item(self, mac, item_id):
         with self.lock:
@@ -1714,6 +1765,8 @@ class Coordinator:
             if it["name"] == "set_mac" and (t.get("mac_change") or {}).get("item") == it["id"]:
                 self._send_all(aplink.M_TAG_DEL, proto.mac_bytes(t["mac_change"]["to"]))
                 t.pop("mac_change", None)
+            if (t.get("forget_pending") or {}).get("item") == it["id"]:
+                t.pop("forget_pending", None)
             if h is it:
                 self._advance(t)
             self.event(mac, "%s cancelled%s" % (it.get("label", it["name"]),

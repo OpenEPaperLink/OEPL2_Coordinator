@@ -74,12 +74,15 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 | `POST /api/tags/{mac}/nfc/preview` | `{records}` | size check only: `{bytes, capacity, fits}`, or `{error}` while incomplete |
 | `GET /api/pairing` / `POST /api/pairing` | `{open: bool, seconds?}` | the pairing window (default 300 s, then it closes by itself) |
 
-**Commands** (`cmd`): `scan` (look for the strongest AP), `identify`, `reboot`, `unpair`, `measure` (battery now, at
+**Commands** (`cmd`): `storage` (storage mode, tags with `supports.storage`: the tag confirms, forgets its key, blanks its
+screen and sleeps until its power is removed; the coordinator forgets it at the confirmation), `scan` (look for the strongest AP), `identify`, `reboot`, `unpair`, `measure` (battery now, at
 rest and with the radio on; only for tags that report it: identify feature bit 8), `clean` (redraw the picture on
 screen with the quickest clearing refresh; tags whose TLV 0F has flags bit0), `set_mac` + `mac`
 (16 hex digits, not all 0/F, not in use; needs a tag that reports capabilities, fw ≥ 0010), `rf_wake` + `on`
 (only when the tag's caps include RF wake), `redraw` + `icons` (a list of `no-signal`, `battery`; empty = as
-normal; tags that report it (`supports.redraw`: feature bit 6, or ZBS243 fw ≥ 0017): the stored image again with those icons added, to check their placement), and the immediate `forget` (drop the record) and `cancel_image`.
+normal; tags that report it (`supports.redraw`: feature bit 6, or ZBS243 fw ≥ 0017): the stored image again with those icons added, to check their placement), and the immediate `forget` (drop the record) and `cancel_image`. `unpair` takes `forget_after`: `"confirmed"` drops the record when the tag
+confirms the unpair (or after 24 h without that), `"sent"` also after 3 check-in intervals without a confirmation; the Tag
+then carries `forget_pending: {item, mode, queued, until}`, and cancelling that queue item keeps the tag.
 
 **Record** (`ndef.py`): `{kind, ...}` with kind `url` {url}, `text` {text, lang}, `contact` {name, org, title, phone,
 email, url, address, note}, `wifi` {ssid, password, auth: wpa2|wpa3|wpa|open}, `phone` {number}, `email` {to, subject,
@@ -208,7 +211,9 @@ FwFile: `{id, sha256, file, path, source: local build|download|upload, kind: app
 |---|---|---|
 | `GET /api/oepl1` | | `{enabled, tags: [Legacy]}` (tags empty while off) |
 | `PUT /api/oepl1` | `{enabled}` | "Show OEPL1 tags": on = the APs answer OEPL1 tags, they are listed and can be migrated |
-| `POST /api/oepl1/{mac}/migrate` | | offer OEPL2 firmware to it (needs a build for its board; OEPL1's battery reading is not used, it isn't reliable) |
+| `POST /api/oepl1/{mac}/migrate` | `{build?}` | offer OEPL2 firmware to it (needs a build for its board; OEPL1's battery reading is not used, it isn't reliable). `build`: one of the entry's `choices` (boards whose variants OEPL1 doesn't tell apart, e.g. the 1.54" SSDVAR / SSDVAR2); default the first |
+| `DELETE /api/oepl1/{mac}` | | remove it from the list (refused while it is being migrated); it comes back when it is heard again |
+| `DELETE /api/oepl1` | | clear the list, except tags being migrated: `{removed}` |
 | `DELETE /api/oepl1/{mac}/migrate` | | withdraw the offer |
 
 Legacy (OEPL1 tags heard): `{mac, first_seen, last_seen, ap, channel, rssi, lqi, last_type, battery_mv?,

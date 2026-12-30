@@ -41,7 +41,19 @@ BUILDS = {0x00: "M2_ZBS_16_SSDVAR_152_BWR", 0x01: "M2_ZBS_29_SSDVAR_BWR", 0x02: 
 NRF_BUILDS = {0x2F: "M3_UNIVERSAL", 0x31: "M3_UNIVERSAL", 0x37: "M3_UNIVERSAL"}  # 37: the 11.6", first migrated 2026-12-29
 # the name a build carries in its image marker and identify TLV 0B (the board's HW_STRING), where it differs from the
 # Makefile's BUILD name: release files and the firmware library go by the marker name
-MARKER_NAMES = {"M2_ZBS_16_SSDVAR_152_BWR": "16SSDVAR_152BWR"}
+MARKER_NAMES = {"M2_ZBS_16_SSDVAR_152_BWR": "16SSDVAR_152BWR", "M2_ZBS_16_SSDVAR2_152_BWR": "16SSDVAR2_152BWR"}
+# OEPL1 hwTypes whose boards come in variants the OEPL1 firmware doesn't tell apart: the user picks the build when
+# migrating (the first is the default). A wrong pick shows a shifted or garbled picture and may need a flash by jig.
+VARIANTS = {0x00: [("M2_ZBS_16_SSDVAR_152_BWR", 'standard 1.54" (most tags)'),
+                   ("M2_ZBS_16_SSDVAR2_152_BWR", '1.54" with the picture 8 pixels off (SSDVAR2 panels)')]}
+
+
+def choices(hw):
+    """[(build, label)] that can be chosen for an OEPL1 hwType when migrating; [] if none."""
+    if hw in VARIANTS:
+        return VARIANTS[hw]
+    b, _ = target(hw)
+    return [(b, b)] if b else []
 
 
 def marker_build(build):
@@ -119,12 +131,35 @@ class Bridge:
             if self.capable(l):
                 l.send(M_OEPL1_CFG, bytes([1 if self.enabled else 0]) + struct.pack("<H", CHECKIN_MIN))
 
+    def _blob(self, mac, m):
+        """The image of a migration; rebuilt from the library after a coordinator restart (blobs live in memory).
+        It must come out byte-identical (same MD5 = the dataVer the tag and the APs know), else the offer is stale."""
+        iid = m.get("image_id")
+        if iid in self.blobs:
+            return self.blobs[iid]
+        r = self.recs().get(mac) or {}
+        path = self.c.tag_image_path(m.get("build"))
+        if not path or "hw" not in r:
+            return None
+        try:
+            with open(path, "rb") as f:
+                blob, _ = migration_image(f.read(), r["hw"], m["build"], target(r["hw"])[1])
+        except (OSError, ValueError):
+            return None
+        if hashlib.md5(blob).digest()[:8].hex() != m.get("ver"):
+            return None
+        self.blobs[iid] = blob
+        return blob
+
     def on_ready(self, link):
         self.send_cfg([link])
         for mac, r in self.recs().items():
             m = r.get("migration") or {}
-            if m.get("state") in ("offered", "transferring") and m.get("image_id") in self.blobs:
-                self._offer(mac, m, [link])
+            if m.get("state") in ("offered", "transferring"):
+                if self._blob(mac, m) is not None:
+                    self._offer(mac, m, [link])
+                else:
+                    m.update(state="cancelled", error="its OEPL2 image is gone from the library: migrate again")
 
     # ---- AP events
     def on_event(self, link, et, p):
@@ -132,9 +167,18 @@ class Bridge:
             self._heard(link.mac[::-1].hex(), p)
         elif et == E_OEPL1_NEED:
             mac, iid, block = proto.mac_str(p[:8]), struct.unpack("<I", p[8:12])[0], p[12]
-            blob = self.blobs.get(iid)
+            m0 = (self.recs().get(mac) or {}).get("migration") or {}
+            blob = self._blob(mac, m0) if m0.get("image_id") == iid else None
             if blob is None:
+                self.c.event(mac, "OEPL1 tag %s: AP %s asked for block %d of image %d, which is not on offer (any more)" % (
+                    mac, self.c.ap_name(link.mac[::-1].hex()), block, iid), kind="oepl1", level="warn")
                 return
+            m = (self.recs().get(mac) or {}).get("migration") or {}
+            if block not in m.setdefault("fetched", []):  # once per block: the first sign the tag took the offer
+                m["fetched"].append(block)
+                if len(m["fetched"]) == 1:
+                    self.c.event(mac, "OEPL1 tag %s took the offer: AP %s fetches its blocks" % (
+                        mac, self.c.ap_name(link.mac[::-1].hex())), kind="oepl1")
             data = blob[block * 4096:(block + 1) * 4096]
             for off in range(0, len(data), 1024):
                 link.send(M_OEPL1_DATA, struct.pack("<IBH", iid, block, off) + data[off:off + 1024])
@@ -157,6 +201,11 @@ class Bridge:
                 self.c._save()
             elif kind == 2:
                 m["refusals"] = m.get("refusals", 0) + 1
+                if m["refusals"] in (1, 10, 100):
+                    self.c.event(mac, "OEPL1 tag %s: AP %s turned down its block request %d time%s (busy with another "
+                                      "transfer, or a request for an image it doesn't hold)" % (
+                                          mac, self.c.ap_name(link.mac[::-1].hex()), m["refusals"],
+                                          "" if m["refusals"] == 1 else "s"), kind="oepl1", level="warn")
 
     def _heard(self, ap, p):
         if not self.enabled or len(p) < 12:
@@ -188,16 +237,19 @@ class Bridge:
             self.c._save()
 
     # ---- migration
-    def check(self, mac):
-        """(build, None) if the tag can be migrated now, else (None, reason)."""
+    def check(self, mac, build=None):
+        """(build, None) if the tag can be migrated now (to `build`, default its board's first choice), else (None, reason)."""
         r = self.recs().get(mac)
         if not r:
             return None, "unknown OEPL1 tag"
         if "hw" not in r:
             return None, "the tag has not said what it is yet (it needs a full check-in)"
-        b, _ = target(r["hw"])
-        if not b:
+        ch = [c[0] for c in choices(r["hw"])]
+        if not ch:
             return None, "no OEPL2 build for this board (%s) yet" % r.get("hw_name")
+        if build and build not in ch:
+            return None, "%s is not a build for this board (%s); choose one of %s" % (build, r.get("hw_name"), ", ".join(ch))
+        b = build or ch[0]
         if not self.c.tag_image_path(b):
             return None, ("the OEPL2 firmware for %s is not in the firmware library: check the firmware sources "
                           "(Settings), or upload it" % b)
@@ -207,10 +259,10 @@ class Bridge:
             return None, "no AP with the OEPL1 bridge (AP firmware 0305 or later) is connected"
         return b, None
 
-    def migrate(self, mac):
+    def migrate(self, mac, build=None):
         if not self.enabled:
             raise ValueError("switch on 'Show OEPL1 tags' first")
-        build, why = self.check(mac)
+        build, why = self.check(mac, build)
         if not build:
             raise ValueError(why)
         r = self.recs()[mac]
@@ -273,6 +325,29 @@ class Bridge:
                 "paired with the OEPL2 key it kept" if paired else "waiting to be paired"), kind="oepl1")
         return r
 
+    def remove(self, mac=None):
+        """Drop one OEPL1 tag from the list (mac) or every one (None); a tag being migrated stays. A tag heard again is
+        listed again. Returns the number removed."""
+        recs = self.recs()
+        busy = lambda r: (r.get("migration") or {}).get("state") in ("offered", "transferring", "applying")
+        if mac is not None:
+            r = recs.get(mac)
+            if not r:
+                raise KeyError(mac)
+            if busy(r):
+                raise ValueError("this tag is being migrated: cancel that first")
+            gone = [mac]
+        else:
+            gone = [m for m, r in recs.items() if not busy(r)]
+        for m in gone:
+            r = recs.pop(m)
+            self.blobs.pop((r.get("migration") or {}).get("image_id"), None)
+        if gone:
+            self.c.event(None, "OEPL1 list: %s removed" % (gone[0] if mac else "%d tag%s" % (len(gone), "" if len(gone) == 1 else "s")),
+                         kind="oepl1")
+            self.c._save()
+        return len(gone)
+
     # ---- views
     def view(self):
         if not self.enabled:
@@ -282,6 +357,7 @@ class Bridge:
             d = dict(r)
             build, why = self.check(r["mac"])
             d["oepl2_build"] = target(r.get("hw"))[0]
+            d["choices"] = [{"build": b, "label": l, "available": bool(self.c.tag_image_path(b))} for b, l in choices(r.get("hw"))]
             d["can_migrate"] = bool(build)
             d["why_not"] = why
             if "hw" in r:

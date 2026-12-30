@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
 // The tag detail drawer: pictures, commands, queue, settings, every status field, recent activity.
 import { api, del, patch, post } from "./api.js";
-import { chooseDialog, confirmDialog, formDialog } from "./dialogs.js";
+import { chooseDialog, confirmDialog, formDialog, modal } from "./dialogs.js";
 import { S, changed } from "./store.js";
-import { $, agoSpan, badge, battery, tagBadge, esc, hex4, isExpert, kv, modeLabel, refreshChoices, setExpert, setHTML, showCodeState, sigBars, tagName, toast, when } from "./util.js";
+import { $, agoSpan, badge, battery, tagBadge, esc, fromHTML, hex4, icon, isExpert, kv, modeLabel, refreshChoices, setExpert, setHTML, showCodeState, sigBars, tagName, toast, when } from "./util.js";
 import { pairTag } from "./pairing.js";
 import { openUpload } from "./upload.js";
 import { openNfc } from "./nfc.js";
@@ -23,7 +23,7 @@ export function openTag(m) {
       <section><div class="row"><h4>Commands</h4><span class="spacer"></span><label class="check small" title="Diagnostic commands and fields: identify, scan, reboot, redraw, MAC change, RF wake, the raw check-in and identify data. Applies to every tag, in this browser"><input type="checkbox" id="dExpert"> expert</label></div><div class="row" id="dCmds"></div></section>
       <section><h4>Queue</h4><div id="dQueue"></div></section>
       <section><h4>Settings</h4><div id="dSet"></div></section>
-      <section><div class="row"><h4>Status</h4><span class="spacer"></span><a class="small" id="dBundle" href="/api/tags/${encodeURIComponent(m)}/debug-bundle" download title="One zip with this tag's details, its activity and the coordinator log about it, keys removed: attach it to a bug report">Debug bundle</a></div><div id="dStatus"></div></section>
+      <section><div class="row"><h4>Status</h4><span class="spacer"></span><a class="btn small" id="dBundle" href="/api/tags/${encodeURIComponent(m)}/debug-bundle" download title="One zip with this tag's details, its activity and the coordinator log about it, keys removed: attach it to a bug report">${icon("download")}Debug bundle</a></div><div id="dStatus"></div></section>
       <section data-expert id="dModesSec"><h4>Refresh modes</h4><div id="dModes"></div></section>
       <section data-expert><h4>Last check-in</h4><div id="dCheckin"></div></section>
       <section data-expert><details><summary class="small muted">Identify packet</summary><div id="dIdent" style="margin-top:8px"></div></details></section>
@@ -77,7 +77,7 @@ export function updateDrawer() {
   const paired = t.state === "paired";
   const rf = t.rf_wake || {};
   setHTML($("#dCmds"), paired ? `
-    <button class="btn primary" data-act="upload">Upload image…</button>
+    <button class="btn primary" data-act="upload">Send an image…</button>
     <button class="btn" data-act="testcard">Test card</button>
     ${(t.supports || {}).clean ? `<button class="btn" data-act="clean" title="Redraw the picture on screen with a refresh that clears ghosting">Clean display</button>` : ""}
     ${t.led ? `<button class="btn" data-act="led" title="Make the tag's LED flash a pattern of colours">LED pattern…</button>` : ""}
@@ -91,6 +91,7 @@ export function updateDrawer() {
     <button class="btn" data-act="redraw" ${!(t.supports || {}).redraw ? 'disabled title="this tag does not report redraw support"' : 'title="Draw the stored image again, optionally with the status icons"'}>Redraw…</button>
     <button class="btn" data-act="set_mac" ${t.caps == null ? 'disabled title="needs tag firmware 0010 or later"' : ""}>Change MAC…</button>
     ${rf.supported ? `<label class="switch" title="Wake on radio activity while sleeping. Costs some battery."><input type="checkbox" data-act-change="rf_wake" ${rf.enabled ? "checked" : ""}><span class="track"></span><span class="small">RF wake</span></label>` : ""}` : ""}
+    ${(t.supports || {}).storage ? `<button class="btn" data-act="storage" title="Prepare the tag to be stored without a battery: blank screen, forgets its pairing, sleeps">Storage mode…</button>` : ""}
     <button class="btn danger" data-act="unpair">Unpair</button>
     <button class="btn danger" data-act="forget">Forget</button>
     <input type="file" id="dFw" accept=".bin" hidden>` : `<button class="btn danger" data-act="forget">Forget</button>`);
@@ -115,6 +116,8 @@ export function updateDrawer() {
   const rssiBy = Object.entries(t.rssi_by_ap || {}).map(([m, r]) => `${(S.aps.get(m) || {}).name || m.slice(-4)} ${r} dBm`).join(", ");
   setHTML($("#dStatus"), `<dl class="kv">
     <dt>MAC</dt><dd>${esc(t.mac)}${t.previous_macs && t.previous_macs.length ? ` (was ${esc(t.previous_macs.join(", "))})` : ""}</dd>
+    ${t.forget_pending ? `<dt>forget</dt><dd style="font-family:inherit">after the tag confirms the unpair${t.forget_pending.until ? `, at the latest ${esc(when(t.forget_pending.until))}` : ""}
+      <button class="btn small danger" data-act="forget_now">Forget now</button></dd>` : ""}
     ${t.mac_change ? `<dt>MAC change</dt><dd>to ${esc(t.mac_change.to)}: ${t.mac_change.sent ? "sent, waiting for the tag to check in with it" : "queued"}</dd>` : ""}
     <dt>type</dt><dd>${esc(t.type)} · ${esc(t.board)} (hw ${t.hw ?? "?"})</dd>
     <dt>firmware</dt><dd>${hex4(t.fw)}${t.pending_firmware ? ` → ${hex4(t.pending_firmware.version)} queued` : t.fw_update ? ` · <b>${esc(t.fw_update.version)} available</b>${t.fw_update.blocked ? ` <span class="muted">(${esc(t.fw_update.blocked)})</span>` : ""}` : ""}</dd>
@@ -174,9 +177,50 @@ function nfcText(n) {
   return s;
 }
 
+// Forget: for a paired tag, by default unpair first (the tag forgets its key and shows a pairing code again) and
+// forget the record when the tag confirms; "forget anyway" stays possible from the queue / the drawer
+function askForget(t) {
+  const n = tagName(t);
+  return new Promise(resolve => {
+    let res = null;
+    const body = fromHTML(`<div class="stack">
+      <p style="margin:0">The coordinator drops ${esc(n)}'s record. A tag that is forgotten without unpairing keeps its key and
+        keeps trying to check in; unpairing first makes it forget its key and show a pairing code, ready to pair again.</p>
+      <label class="check"><input type="checkbox" id="fUnpair" checked> Send unpair first</label>
+      <label class="check" style="margin-left:22px"><input type="checkbox" id="fConfirm" checked> Only forget when the tag confirmed the unpair command</label>
+      <p class="small muted" id="fHow" style="margin:0"></p></div>`);
+    const how = () => {
+      const u = $("#fUnpair", body).checked, c = $("#fConfirm", body);
+      c.disabled = !u;
+      $("#fHow", body).textContent = !u ? "Forgets the tag now. It keeps its key until it is unpaired some other way (or its stored pairing is erased)."
+        : c.checked ? "Queues an unpair; the record goes when the tag confirms it at a check-in (or after a day without a confirmation). Until then the tag shows “unpair, then forget” in its queue: cancel that item to keep the tag, or forget it from there anyway."
+          : "Queues an unpair and forgets the record when the tag confirms it, or after three check-in intervals without a confirmation (the tag may then still have its key).";
+    };
+    body.addEventListener("change", how);
+    how();
+    modal({
+      title: "Forget " + n + "?", body, onClose: () => resolve(res),
+      buttons: [{ text: "Cancel" }, { text: "Forget", cls: "danger solid", onClick: d => {
+        res = !$("#fUnpair", body).checked ? "now" : $("#fConfirm", body).checked ? "confirmed" : "sent";
+        d.close();
+      } }],
+    });
+  });
+}
+
 export async function runCommand(m, cmd, extra = {}) {
   const t = S.tags.get(m);
   const n = t ? tagName(t) : m;
+  if (cmd === "forget" && t && t.state === "paired" && !extra.now) {
+    const how = await askForget(t);
+    if (!how) return;
+    try {
+      if (how === "now") await post(`/api/tags/${m}/command`, { cmd: "forget" });
+      else await post(`/api/tags/${m}/command`, { cmd: "unpair", forget_after: how });
+      toast(how === "now" ? "Forgotten." : "Unpair queued: the tag is forgotten when it confirms" + (how === "sent" ? " (or after three check-ins)." : "."));
+    } catch (e) { toast(e.message, "error"); }
+    return;
+  }
   const ask = {
     unpair: ["Unpair " + n + "?", "The tag forgets its key and shows a new pairing code.", "Unpair"],
     forget: ["Forget " + n + "?", "The coordinator drops this tag's record. A paired tag keeps its key until it is unpaired.", "Forget"],
@@ -254,6 +298,26 @@ async function onClick(e) {
       } catch (err) { toast(err.message, "error"); }
     };
     inp.click();
+  } else if (act === "storage") {
+    const n = tagName(S.tags.get(m));
+    const body = fromHTML(`<div class="stack">
+      <p style="margin:0">For storing ${esc(n)} without a battery, with nothing burnt into the screen. At its next check-in the tag:</p>
+      <ol style="margin:0;padding-left:20px">
+        <li>confirms the command,</li>
+        <li>forgets its pairing (key and stored image),</li>
+        <li>makes its screen fully white, twice, with its longest refresh,</li>
+        <li>sleeps without ever waking up: no check-ins, no buttons, until its battery is removed.</li>
+      </ol>
+      <p style="margin:0">When the tag has confirmed, it is <b>forgotten here</b> as well. Next time it gets a battery it starts as a new,
+        unpaired tag that shows a pairing code. Take the battery out once the screen has gone white.</p></div>`);
+    modal({ title: "Storage mode for " + n + "?", body, buttons: [{ text: "Cancel" }, { text: "Send", cls: "primary", onClick: async d => {
+      d.close();
+      try { await post(`/api/tags/${m}/command`, { cmd: "storage" }); toast("Storage mode queued: the tag gets it at its next check-in."); }
+      catch (err) { toast(err.message, "error"); }
+    } }] });
+  } else if (act === "forget_now") {
+    if (!(await confirmDialog("Forget " + tagName(S.tags.get(m)) + " now?", "Without waiting for the unpair: the tag may keep its key and keep trying to check in.", "Forget now", true))) return;
+    try { await post(`/api/tags/${m}/command`, { cmd: "forget" }); toast("Forgotten."); } catch (err) { toast(err.message, "error"); }
   } else runCommand(m, act);
 }
 
