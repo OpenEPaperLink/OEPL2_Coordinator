@@ -285,6 +285,7 @@ class APLink(threading.Thread):
         self._lock = threading.Lock()
         self._stop = False
         self._drop = False
+        self.paused = False    # by hand: no connection at all (another client needs the AP's port, e.g. its bootloader)
         self.last_error = None
         self.chip = None
         self.max_tags = None   # AP fw 0303+: tag table size, chunk cache, free memory, firmware on trial
@@ -414,6 +415,11 @@ class APLink(threading.Thread):
     def run(self):
         backoff = 1
         while not self._stop:
+            if self.paused:  # not even a connection attempt: those bytes would land in whatever has the port now
+                self.last_error = "link paused"
+                time.sleep(0.5)
+                backoff = 1
+                continue
             deslip = Deslip()
             try:
                 self.stream = open_stream(self.target)
@@ -463,6 +469,8 @@ class APLink(threading.Thread):
                     if self._drop:
                         self._drop = False
                         raise ConnectionError("reconnecting (AP rebooting)")
+                    if self.paused:
+                        raise ConnectionError("link paused")
             except Exception as e:  # noqa: BLE001 - any failure: drop and reconnect
                 self.last_error = str(e)
                 if self.up:
@@ -475,7 +483,9 @@ class APLink(threading.Thread):
                 self.stream.close()
             if was_up:
                 self.on_down(self)
-            time.sleep(backoff)
+            until = time.monotonic() + backoff
+            while time.monotonic() < until and not self.paused and not self._stop:
+                time.sleep(0.25)
             backoff = min(backoff * 2, 30)
 
 

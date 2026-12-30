@@ -19,7 +19,7 @@ function txHTML(a) {
 }
 
 function apHTML(a) {
-  const status = !a.up ? badge("offline", "offline") : a.rf_enabled ? badge("online", "online") : badge("rfoff", "RF off");
+  const status = a.paused ? badge("rfoff", "link paused") : !a.up ? badge("offline", "offline") : a.rf_enabled ? badge("online", "online") : badge("rfoff", "RF off");
   return `<div class="apcard" data-mac="${esc(a.mac)}">
     <div class="ttl"><b title="${esc(a.name)}">${esc(a.name)}</b>${a.on_trial ? badge("trial", "on trial") : ""}${status}</div>
     <div class="mono muted">${esc(a.mac)} · ${esc(a.chip || "?")} · fw ${esc(a.fw || "?")}</div>
@@ -34,7 +34,7 @@ function apHTML(a) {
       <div><span>TX power</span>${txHTML(a)}</div>
     </div>
     ${otaHTML(a)}
-    ${!a.up && a.error ? `<div class="err">${esc(a.error)}</div>` : ""}
+    ${!a.up && a.error && !a.paused ? `<div class="err">${esc(a.error)}</div>` : ""}
     <div class="row">
       <label class="switch" title="Switch the AP's radio off: it stops answering tags at once, and they move to another AP.">
         <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>
@@ -43,6 +43,7 @@ function apHTML(a) {
       <button class="btn small" data-act="channels" ${a.up && a.scan_capable ? "" : `disabled title="${a.up ? "needs AP firmware 030D or later" : "the AP is offline"}"`}>Channels…</button>
       <button class="btn small" data-act="rename">Rename</button>
       <button class="btn small" data-act="move">Change path</button>
+      <button class="btn small" data-act="pause" title="Close the link to this AP and stop connecting to it, e.g. while another program uses its port (a bootloader recovery). It keeps its key and settings.">${a.paused ? "Resume link" : "Pause link"}</button>
       <button class="btn small danger" data-act="remove">Remove</button>
     </div></div>`;
 }
@@ -91,6 +92,11 @@ async function onAct(e, ctx) {
       if (!on && !(await confirmDialog("Switch off the radio of " + ap.name + "?", "The AP stops answering tags at once. Its tags move to another AP (if there is one in range) after a few missed check-ins.", "Switch off", true))) { a.checked = true; return; }
       await patch("/api/aps/" + mac, { rf_enabled: on });
       toast(ap.name + ": radio " + (on ? "on" : "off"));
+    } else if (act === "pause") {
+      const p = !ap.paused;
+      if (p && !(await confirmDialog("Pause the link to " + ap.name + "?", "The coordinator closes its connection to this AP and makes no connection attempts until you resume it, so another program can use the AP's port (for example a bootloader recovery). The AP's tags move to another AP after a few missed check-ins.", "Pause link", true))) return;
+      await patch("/api/aps/" + mac, { paused: p });
+      toast(ap.name + ": link " + (p ? "paused" : "resumed"));
     } else if (act === "rename") {
       const v = await formDialog("Rename " + ap.name, [{ name: "alias", label: "Name", value: ap.alias || ap.name }]);
       if (v) { await patch("/api/aps/" + mac, { alias: v.alias }); toast("Renamed."); }

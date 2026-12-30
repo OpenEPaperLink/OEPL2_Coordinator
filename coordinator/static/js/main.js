@@ -14,7 +14,7 @@ import * as activity from "./view-activity.js";
 import * as settings from "./view-settings.js";
 
 const VIEWS = { dashboard, tags, aps, activity, settings };
-const NAV = [["dashboard", "Dashboard", "dash"], ["tags", "Tags", "tag"], ["aps", "Access points", "ap"],
+const NAV = [["dashboard", "Dashboard", "dash"], ["aps", "Access points", "ap"], ["tags", "Tags", "tag"],
              ["activity", "Activity", "act"], ["settings", "Settings", "cog"]];
 export const ctx = { q: "", params: new URLSearchParams(), view: null, go };
 

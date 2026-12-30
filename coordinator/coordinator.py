@@ -172,10 +172,12 @@ class Coordinator:
                 link = None
             self.ap_cfg[mac] = cfg
             if link:
+                link.paused = bool(cfg.get("paused"))
                 continue
             link = aplink.APLink(cfg["target"], bytes.fromhex(cfg["psk"]), self.net_id, self._session_alloc,
                                  self._on_ready, self._on_event, self._on_down, channel=self._ap_channel(mac),
                                  txpower=int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT)))
+            link.paused = bool(cfg.get("paused"))
             self.links[mac] = link
             link.start()
             self.event(None, "AP %s (%s) on %s, channel %d%s" % (
@@ -1065,7 +1067,7 @@ class Coordinator:
                 "target": link.target, "path": tgt.get("path", link.target), "link": tgt.get("kind"),
                 "up": link.up, "rtt_ms": link.rtt_ms, "error": None if link.up else link.last_error, "chip": link.chip,
                 "fw": "%04x" % link.fw if link.fw else None, "channel": self.state["ap_channels"].get(mac),
-                "rf_enabled": cfg.get("rf_enabled", True),
+                "rf_enabled": cfg.get("rf_enabled", True), "paused": bool(cfg.get("paused")),
                 "tx_power": int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT)), "tx_power_applied": link.tx_applied,
                 "tx_power_runtime": (link.fw or 0) >= aplink.AP_FW_TXPOWER,
                 "scan_capable": (link.fw or 0) >= aplink.AP_FW_SCAN,
@@ -1079,7 +1081,9 @@ class Coordinator:
     def summary(self, tags, aps, now=None):
         alerts = []
         for a in aps:
-            if not a["up"]:
+            if a.get("paused"):
+                alerts.append({"level": "info", "ap": a["mac"], "text": "AP %s: link paused by hand" % a["name"]})
+            elif not a["up"]:
                 alerts.append({"level": "error", "ap": a["mac"], "text": "AP %s is not connected" % a["name"]})
             elif not a["rf_enabled"]:
                 alerts.append({"level": "info", "ap": a["mac"], "text": "AP %s has its radio switched off" % a["name"]})
@@ -1934,7 +1938,8 @@ class Coordinator:
         raise ValueError("an AP behind TCP needs a link key: claim it over the network (right after switching it on), "
                          "or set it up on USB first and add it here with its link key")
 
-    def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None, channel=None, by_hand=True):
+    def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None, channel=None, by_hand=True,
+               paused=None):
         with self.lock:
             aps = self._read_aps()
             if mac not in aps:
@@ -1976,6 +1981,9 @@ class Coordinator:
                     raise ValueError("TX power must be %d..%d dBm" % (aplink.TX_POWER_MIN, aplink.TX_POWER_MAX))
                 tx_changed = tx_power != int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT))
                 cfg["tx_power"] = tx_power
+            pause_changed = paused is not None and bool(paused) != bool(cfg.get("paused"))
+            if paused is not None:
+                cfg["paused"] = bool(paused)
             rf_changed = rf_enabled is not None and bool(rf_enabled) != cfg.get("rf_enabled", True)
             if rf_enabled is not None:
                 cfg["rf_enabled"] = bool(rf_enabled)
@@ -1998,6 +2006,10 @@ class Coordinator:
                     if link.up:
                         link.reconnect(0.5)  # the channel goes with SESSION; its tags find it again by scanning
                 self.event(None, "AP %s: channel %d" % (self.ap_name(mac), channel), kind="ap")
+            if pause_changed:
+                self.event(None, "AP %s: link %s" % (self.ap_name(mac), "PAUSED (no connection until resumed; its tags "
+                           "move to another AP)" if cfg["paused"] else "resumed"), kind="ap",
+                           level="warn" if cfg["paused"] else "info")
             if rf_changed:
                 link = self.links.get(mac)
                 if link and link.up:

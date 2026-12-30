@@ -149,3 +149,22 @@ class TestScanWithFakeAP(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPauseLink(unittest.TestCase):
+    """PATCH paused: the link closes and no connection is even attempted (a bootloader may have the port)."""
+    setUp, tearDown, wait = TestScanWithFakeAP.setUp, TestScanWithFakeAP.tearDown, TestScanWithFakeAP.wait
+
+    def test_pause_and_resume(self):
+        self.c.add_ap_manual(self.target, claim=True)
+        self.assertTrue(self.wait(lambda: self.c.links[MAC].up))
+        self.c.set_ap(MAC, paused=True)
+        self.assertTrue(self.wait(lambda: not self.c.links[MAC].up))
+        n = self.ap.accepts
+        time.sleep(4)  # unpaused, the backoff would have tried again within 1 + 2 s
+        self.assertEqual(self.ap.accepts, n)
+        v = [a for a in self.c.snapshot(0)["aps"] if a["mac"] == MAC][0]
+        self.assertTrue(v["paused"])
+        self.c.set_ap(MAC, paused=False)
+        self.assertTrue(self.wait(lambda: self.c.links[MAC].up))
+

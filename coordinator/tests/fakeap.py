@@ -57,6 +57,7 @@ class FakeAP:
                 c, _ = self.srv.accept()
             except OSError:
                 return
+            self.accepts = getattr(self, "accepts", 0) + 1  # connection attempts seen (the pause test counts them)
             threading.Thread(target=self._serve, args=(c,), daemon=True).start()
 
     def _serve(self, c):
