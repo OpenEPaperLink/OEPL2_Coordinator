@@ -1071,7 +1071,9 @@ class Coordinator:
                 "tx_power": int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT)), "tx_power_applied": link.tx_applied,
                 "tx_power_runtime": (link.fw or 0) >= aplink.AP_FW_TXPOWER,
                 "scan_capable": (link.fw or 0) >= aplink.AP_FW_SCAN,
-                "fw_num": link.fw, "max_tags": link.max_tags, "chunk_cache_kb": link.chunks, "free_heap": link.free_heap,
+                "fw_num": link.fw, "max_tags": link.max_tags, "chunk_cache_kb": link.chunks,
+                # the AP's statistics (about once a minute) are newer than its AP_READY at session start
+                "free_heap": ((self.ap_stats.get(mac) or {}).get("last") or {}).get("free_heap") or link.free_heap,
                 "on_trial": link.on_trial, "keys": len(self.ap_keys.get(mac, ())),
                 "ota_capable": (link.fw or 0) >= aplink.AP_FW_ON_DEMAND, "ota": self.ap_ota.get(mac),
                 "stats": self.ap_stats.get(mac),
