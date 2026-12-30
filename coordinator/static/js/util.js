@@ -91,8 +91,12 @@ export function keyed(container, list, keyOf, html) {
   tickAgo(container);
 }
 
+// Something being typed or picked inside el holds the update back; a focused button (after a click, or a dialog
+// that handed focus back) does not, or the list would stay stale until the next click elsewhere.
+const EDITING = "input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), select, textarea, [contenteditable]";
 export function setHTML(el, html) {
-  if (el._h === html || el.contains(document.activeElement) && el._h !== undefined) return false;
+  const a = document.activeElement;
+  if (el._h === html || a && el.contains(a) && a.matches(EDITING) && el._h !== undefined) return false;
   el.innerHTML = html;
   el._h = html;
   tickAgo(el);

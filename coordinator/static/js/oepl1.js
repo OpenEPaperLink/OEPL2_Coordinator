@@ -56,13 +56,16 @@ export function bindPanel(el) {
         if (!(await confirmDialog("Move " + mac + " to OEPL2?", `It gets OEPL2 firmware (${r.oepl2_build}) at its next check-in, ` +
           "applies it and restarts as an unpaired OEPL2 tag showing a pairing code. It no longer works with OEPL1 access points. " +
           "Keep the battery in during the update (about a minute).", "Migrate", true))) return;
-        await post(`/api/oepl1/${mac}/migrate`);
+        const res = await post(`/api/oepl1/${mac}/migrate`);
+        if (res && res.migration) r.migration = res.migration;  // shown now; the event stream brings the rest
         toast("Offered: the tag picks it up at its next check-in.");
       } else {
         await del(`/api/oepl1/${mac}/migrate`);
+        if (r.migration) r.migration = { ...r.migration, state: "cancelled" };
         toast("Cancelled.");
       }
     } catch (err) { toast(err.message, "error"); }
+    render();
   });
 }
 
