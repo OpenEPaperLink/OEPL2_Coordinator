@@ -6,7 +6,19 @@ The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release
 
 - **Channel measurement** (AP firmware 030D and later): *Channels…* on an AP card shows how busy every channel is,
   split into Zigbee-like and Thread-like 802.15.4 traffic, other OEPL2 networks and something else (Wi-Fi and the
-  like), with a recommendation. A new AP measures by itself and takes the quietest free channel.
+  like), with a recommendation. A new AP measures all channels, then the usable ones three more times a minute
+  apart, and takes the quietest free channel.
+  - The advice uses the last day's measurements (the busier moments count), not one snapshot; a channel busy nearly
+    all the time without 802.15.4 frames is marked "always busy" and never recommended; among about equally quiet
+    channels the AP's current one wins, since a move costs its tags a search.
+- **Pause link:** an AP card's *Pause link* closes the link to that AP and stops reconnecting until it is resumed, so
+  another program can use the AP's port (for example a bootloader recovery through a TCP bridge). `PATCH
+  /api/aps/{mac}` `{"paused": true}`.
+- **OEPL1 migration:** the Solum M3 11.6" (type 37) moves to the M3 firmware too. Tag_FW_nRF52811 is among the default
+  firmware sources.
+- **Web UI:** Access points above Tags in the menu; lists update while a button has focus (the *Migrate to OEPL2*
+  status showed only after a reload); an AP card shows its free memory from the AP's latest statistics.
+- Channel measurements on an AP that serves tags (its slow pace) no longer time out.
 
 ## 2.2.1
 
