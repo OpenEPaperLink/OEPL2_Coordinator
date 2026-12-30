@@ -91,6 +91,7 @@ export function updateDrawer() {
     <button class="btn" data-act="redraw" ${!(t.supports || {}).redraw ? 'disabled title="this tag does not report redraw support"' : 'title="Draw the stored image again, optionally with the status icons"'}>Redraw…</button>
     <button class="btn" data-act="set_mac" ${t.caps == null ? 'disabled title="needs tag firmware 0010 or later"' : ""}>Change MAC…</button>
     ${rf.supported ? `<label class="switch" title="Wake on radio activity while sleeping. Costs some battery."><input type="checkbox" data-act-change="rf_wake" ${rf.enabled ? "checked" : ""}><span class="track"></span><span class="small">RF wake</span></label>` : ""}` : ""}
+    ${(t.supports || {}).boot_update && ((t.info || {}).bootloader || {}).state === 1 ? `<button class="btn danger" data-act="boot_update" title="Replace the tag's bootloader with the newer one its firmware carries">Update bootloader…</button>` : ""}
     ${(t.supports || {}).storage ? `<button class="btn" data-act="storage" title="Prepare the tag to be stored without a battery: blank screen, forgets its pairing, sleeps">Storage mode…</button>` : ""}
     <button class="btn danger" data-act="unpair">Unpair</button>
     <button class="btn danger" data-act="forget">Forget</button>
@@ -135,6 +136,7 @@ export function updateDrawer() {
     ${ex ? `<dt>last wake reason</dt><dd>${esc(t.last_wake_reason || t.wake || "–")}</dd>
     <dt>capabilities</dt><dd>${esc(caps)}</dd>` : ""}
     ${ex || rf.enabled ? `<dt>RF wake</dt><dd>${rf.supported ? (rf.enabled ? "on" : "off") : "not supported"}</dd>` : ""}
+    ${(t.info || {}).bootloader ? `<dt>bootloader</dt><dd>${esc(t.info.bootloader.state_text)}${t.info.bootloader.state === 1 ? " (this firmware carries " + esc(t.info.bootloader.version) + ")" : ""}${t.info.bootloader.last_result ? " · last update: " + esc(t.info.bootloader.last_result) : ""}</dd>` : ""}
     <dt>NFC chip</dt><dd>${t.nfc == null ? "–" : !t.nfc ? "none" : nfcText(t.nfc_info)}</dd>
     ${t.late_s ? `<dt>check-in</dt><dd style="font-family:inherit;color:var(--poor)">overdue by ${t.late_s} s (expected every ${t.expected_interval} s)</dd>` : ""}
     <dt>interval</dt><dd>${t.interval} s set, ${t.effective_interval} s in effect${t.reported_interval ? ", tag reports " + t.reported_interval + " s" : ""}</dd>
@@ -298,6 +300,21 @@ async function onClick(e) {
       } catch (err) { toast(err.message, "error"); }
     };
     inp.click();
+  } else if (act === "boot_update") {
+    const t = S.tags.get(m), bl = (t.info || {}).bootloader || {};
+    const body = fromHTML(`<div class="stack">
+      <p style="margin:0">${esc(tagName(t))}'s firmware carries a newer bootloader (${esc(bl.version || "?")}). At its next check-in the tag
+        replaces the bootloader it has now, then reports the result.</p>
+      <p style="margin:0;color:var(--bad)"><b>Risk:</b> if the tag loses power during the few hundred milliseconds in which it rewrites the first
+        flash page, it no longer starts, and only a programmer (SWD) can bring it back. Use a fresh battery, and don't touch the tag
+        until it has reported the result.</p>
+      <label class="check"><input type="checkbox" id="buOk"> I understand, and can recover the tag with a programmer if needed</label></div>`);
+    modal({ title: "Update the bootloader of " + tagName(t) + "?", body, buttons: [{ text: "Cancel" }, { text: "Update bootloader", cls: "danger solid", onClick: async d => {
+      if (!$("#buOk", body).checked) { toast("Tick the box first.", "error"); return; }
+      d.close();
+      try { await post(`/api/tags/${m}/command`, { cmd: "boot_update" }); toast("Bootloader update queued: the tag does it at its next check-in."); }
+      catch (err) { toast(err.message, "error"); }
+    } }] });
   } else if (act === "storage") {
     const n = tagName(S.tags.get(m));
     const body = fromHTML(`<div class="stack">

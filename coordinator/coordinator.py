@@ -55,6 +55,10 @@ STATS_PERIOD = 60
 
 # "unpair, then forget": with forget_after "sent" the record goes after this many check-in intervals (at least
 # FORGET_WAIT_MIN s) even without the tag's confirmation
+ROAM_WEAK_DBM = -85      # a tag checking in weaker than this via its AP ...
+ROAM_BETTER_DB = 15      # ... while another AP heard it this much stronger ...
+ROAM_RECENT_S = 900      # ... in the last 15 minutes is moved there (USE_AP)
+ROAM_EVERY_S = 6 * 3600  # at most this often per tag
 FORGET_WAIT_INTERVALS = 3
 FORGET_WAIT_MIN = 120
 FORGET_CONFIRM_MAX = 24 * 3600  # with "confirmed": forgotten anyway after a day without the tag's confirmation
@@ -372,6 +376,39 @@ class Coordinator:
         ap = link.mac[::-1].hex()
         t["last_seen"], t["rssi"], t["lqi"] = time.time(), rssi, lqi
         t.setdefault("rssi_by_ap", {})[ap] = rssi
+        t.setdefault("heard_at", {})[ap] = time.time()
+        if t.get("ap") == ap:
+            self._roam_check(t, ap, rssi)
+
+    def _roam_check(self, t, own, own_rssi):
+        """A tag that stayed on a much weaker AP (after an outage, its daily scan is far off): move it with USE_AP,
+        which costs the tag no channel scan. Another AP must have heard it ROAM_BETTER_DB stronger lately; at most once
+        per ROAM_EVERY_S per tag (or again after the tag booted: its scan at boot can miss a busy AP), and only with
+        nothing queued for it."""
+        now = time.time()
+        recent = now - t.get("roam_at", 0) < ROAM_EVERY_S and (t.get("last_boot") or 0) <= t.get("roam_at", 0)
+        if t["state"] != "paired" or own_rssi > ROAM_WEAK_DBM or t.get("queue") or recent:
+            return
+        best = None
+        for ap, r in (t.get("rssi_by_ap") or {}).items():
+            link = self.links.get(ap)
+            if ap == own or not link or not link.up or r < own_rssi + ROAM_BETTER_DB:
+                continue
+            if now - (t.get("heard_at") or {}).get(ap, 0) > ROAM_RECENT_S or not (self.ap_cfg.get(ap) or {}).get("rf_enabled", True):
+                continue
+            if best is None or r > best[1]:
+                best = (ap, r)
+        if not best:
+            return
+        ap, r = best
+        link = self.links[ap]
+        ch = self._ap_channel(ap)
+        t["roam_at"] = now
+        item = {"kind": "command", "name": "use_ap", "label": "move to AP %s (heard %d dB stronger)" % (self.ap_name(ap), r - own_rssi),
+                "args": {"ap": ap}, "bytes": (bytes([proto.CMD_USE_AP]) + link.mac + bytes([ch])).hex()}
+        item = self._enqueue(t, item)
+        self.event(t["mac"], "on AP %s at %d dBm while AP %s hears it at %d dBm: moving it (USE_AP, no scan)" % (
+            self.ap_name(own), own_rssi, self.ap_name(ap), r), kind="tag")
 
     def _mac_change_source(self, new):
         for m, t in self.state["tags"].items():
@@ -498,6 +535,7 @@ class Coordinator:
                 self._push_cmd(t, [link])
         elif et == aplink.E_HEARD:
             t.setdefault("rssi_by_ap", {})[ap] = rssi  # bleed-over from another channel: informational only
+            t.setdefault("heard_at", {})[ap] = time.time()  # (weaker than on its own channel: _roam_check is conservative)
         elif et == aplink.E_ASSOC:
             n = struct.unpack("<H", p[8:10])[0]
             info = proto.parse_ident(p[10:10 + n])
@@ -1071,7 +1109,7 @@ class Coordinator:
             "nfc": bool(caps and caps & proto.CAP_NFC) if caps is not None else None,
             "nfc_info": dict(i.get("nfc") or {}, writable=bool(caps and caps & proto.CAP_NFC) and proto.supports(t, "nfc_write"),
                              last=t.get("nfc"), result=t.get("nfc_result")) if caps and caps & proto.CAP_NFC else None,
-            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage")},
+            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update")},
                              clean=bool((i.get("refresh") or {}).get("redraw_opts"))),
             "refresh": ({"modes": i["refresh"]["modes"], "sequence": i["refresh"]["sequence"],
                          "redraw_opts": i["refresh"]["redraw_opts"], "choice": t.get("refresh") or "auto",
@@ -1691,6 +1729,21 @@ class Coordinator:
                 # pending until the tag acknowledges this very command: its time runs from then (_led_acked)
                 t["led"] = {"flashes": flashes, "seconds": secs, "until_press": press, "set_at": time.time(),
                             "until": None, "active": bool(flashes), "pending": True}
+            elif cmd == "use_ap":  # move the tag to this AP (no scan for the tag); tests and the weak-AP rule
+                ap = args.get("ap")
+                link = self.links.get(ap)
+                if not link or not link.up:
+                    raise ValueError("unknown or offline AP %r" % ap)
+                item = {"kind": "command", "name": "use_ap", "label": "move to AP %s" % self.ap_name(ap), "args": {"ap": ap},
+                        "bytes": (bytes([proto.CMD_USE_AP]) + link.mac + bytes([self._ap_channel(ap)])).hex()}
+            elif cmd == "boot_update":
+                bl = (t.get("info") or {}).get("bootloader") or {}
+                if not proto.supports(t, "boot_update"):
+                    raise ValueError("this tag does not report a bootloader update (identify feature bit 10)")
+                if bl.get("state") != 1:
+                    raise ValueError("the tag reports its bootloader as %s: no update to do" % bl.get("state_text", "unknown"))
+                item = {"kind": "command", "name": "boot_update", "label": "update the bootloader to %s" % bl.get("version"),
+                        "bytes": bytes([proto.CMD_BOOT_UPDATE]).hex()}
             elif cmd == "storage":
                 if not proto.supports(t, "storage"):
                     raise ValueError("this tag does not report storage mode (identify feature bit 9)")

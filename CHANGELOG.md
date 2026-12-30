@@ -2,6 +2,14 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## Unreleased
+
+- **Update bootloader** (tags with feature bit 10 that report an update possible, nRF52811 022F and later): a button
+  in the tag drawer, behind a warning and a confirm box. The tag replaces its bootloader only on this command.
+- **Moving tags off a much weaker AP** (since 2.3.0) may happen again after the tag booted: its scan at boot can miss a
+  busy AP. Also a tag command `use_ap {ap}` (API) to move a tag to a given AP without a scan.
+- Groundwork for the M3 setup wizard: the M3 tag types and a check of the MAC on a tag's label.
+
 ## 2.3.0
 
 - **Storage mode** (tags with feature bit 9: ZBS243 0022, 88MZ100 0113, nRF52811 0227 and later): *Storage mode…* in

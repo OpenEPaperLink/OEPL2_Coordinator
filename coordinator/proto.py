@@ -23,6 +23,7 @@ JOIN_ACCEPT, CHECKIN, REPLY, BLOCK_REQ, PART = 0x41, 0x51, 0x52, 0x53, 0x54
 KEYID_PAIR, KEYID_TAG = 1, 2
 CMD_NONE, CMD_IMAGE, CMD_UNPAIR, CMD_REBOOT, CMD_CHANNEL, CMD_USE_AP, CMD_IDENTIFY, CMD_SCAN = 0, 1, 2, 3, 4, 5, 6, 7
 CMD_SET_MAC, CMD_RF_WAKE, CMD_REDRAW = 8, 9, 10  # OEPL2_Protocol spec/06-commands.md
+CMD_BOOT_UPDATE = 14  # identify feature bit 10 + TLV 13 state 1: replace the bootloader (only on request)
 CMD_STORAGE = 13  # identify feature bit 9: confirm, forget the key, blank the screen, sleep until power-off
 CMD_MEASURE = 11  # identify feature bit 8: measure the battery now, check in again ~1 s later with TLV 10 and 08
 CMD_LED = 12      # identify TLV 11: an LED pattern (led.py)
@@ -301,12 +302,14 @@ def cap_names(caps):
 
 IDENT_TYPES = {1: "hw_type", 2: "fw", 3: "size", 4: "layout", 5: "colors", 6: "formats", 7: "transfer", 8: "ota_type",
                9: "ota_url", 10: "features", 11: "build", 12: "eeprom", 13: "nfc", 14: "g5_max_flips",
-               15: "refresh", 16: "buttons", 17: "led", 18: "power"}
+               15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader"}
+BOOT_STATES = {0: "current", 1: "update possible", 2: "unknown bootloader"}
+BOOT_RESULTS = {0: "done", 1: "not needed", 2: "battery too low", 3: "flash protected", 4: "verify failed"}
 # ZBS243 firmware before TLV 0E (<= 001C) decodes G5 into 164-entry flip arrays without bounds checks
 G5_MAX_FLIPS_ZBS_OLD = 156
 FORMAT_BITS = {0: "raw1bpp", 1: "raw2bpp", 2: "g5", 3: "zlib"}
 FEATURE_BITS = {0: "button", 1: "nfc", 2: "led", 3: "rfwake", 4: "temperature", 5: "battery", 6: "redraw",
-                7: "nfc_write", 8: "measure", 9: "storage"}
+                7: "nfc_write", 8: "measure", 9: "storage", 10: "boot_update"}
 # ZBS243 firmware that predates a feature bit: the version that brought the feature
 FEATURE_SINCE_ZBS = {"redraw": 0x0017, "nfc_write": 0x0012}
 
@@ -365,6 +368,9 @@ def parse_ident(blob):
             pw = led.parse_power(v)
             if pw:
                 out["power"] = pw
+        elif t == 19 and len(v) >= 3:  # bootloader: state version(2) [lastResult] (spec/06 "Bootloader update")
+            out["bootloader"] = {"state": v[0], "state_text": BOOT_STATES.get(v[0], "?"), "version": "%04x" % struct.unpack("<H", v[1:3])[0],
+                                 "last_result": BOOT_RESULTS.get(v[3], "0x%02x" % v[3]) if len(v) >= 4 else None}
         elif t == 16 and len(v) >= 2:  # the buttons the tag has: bit i = button i + 1
             m = struct.unpack("<H", v[:2])[0]
             out["buttons"] = [i + 1 for i in range(MAX_BUTTONS) if m & (1 << i)]

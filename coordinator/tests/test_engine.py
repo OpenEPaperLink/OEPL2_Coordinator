@@ -272,3 +272,60 @@ class TestStorage(Base):
         self.assertIsNone(self.c.tag(MAC))
         self.assertTrue(self.l1.of(aplink.M_TAG_DEL))
         self.assertEqual(len(self.l1.of(aplink.M_CMD_SET)), n_cmd)
+
+
+class TestRoam(Base):
+    def weak(self, rssi=-95):
+        self.ctr += 1
+        self.c._on_event(self.l1, aplink.E_CHECKIN, ev_checkin(MAC, self.ctr, checkin_body(tlvs=CAPS), rssi=rssi))
+
+    def test_moves_from_weak_ap(self):
+        t = self.c.tag(MAC)
+        t["ap"] = "02aa00fffe000001"
+        t["rssi_by_ap"] = {"02aa00fffe000002": -50}
+        t["heard_at"] = {"02aa00fffe000002": time.time()}
+        self.weak()                                              # via AP 1, weak
+        q = self.c.tag(MAC)["queue"]
+        self.assertEqual([i["name"] for i in q], ["use_ap"])
+        b = bytes.fromhex(q[0]["bytes"])
+        self.assertEqual((b[0], b[1:9]), (5, self.l2.mac))
+        self.weak()                                              # not again (rate limit, and queued)
+        self.assertEqual(len(self.c.tag(MAC)["queue"]), 1)
+
+    def test_again_after_a_boot(self):  # rate-limited, but a boot's fresh scan may have missed a busy AP
+        t = self.c.tag(MAC)
+        t["ap"] = "02aa00fffe000001"
+        t["rssi_by_ap"] = {"02aa00fffe000002": -50}
+        t["heard_at"] = {"02aa00fffe000002": time.time()}
+        t["roam_at"] = time.time() - 60
+        self.weak()
+        self.assertEqual(self.c.tag(MAC)["queue"], [])        # moved a minute ago: not again
+        t["last_boot"] = time.time()
+        self.weak()
+        self.assertEqual([i["name"] for i in self.c.tag(MAC)["queue"]], ["use_ap"])
+
+    def test_no_move_when_not_much_better(self):
+        t = self.c.tag(MAC)
+        t["ap"] = "02aa00fffe000001"
+        t["rssi_by_ap"] = {"02aa00fffe000002": -85}
+        t["heard_at"] = {"02aa00fffe000002": time.time()}
+        self.weak()
+        self.assertEqual(self.c.tag(MAC)["queue"], [])
+
+
+class TestBootUpdate(Base):
+    def test_gated(self):
+        t = self.c.tag(MAC)
+        with self.assertRaises(ValueError):
+            self.c.command(MAC, "boot_update")
+        t["info"]["features"] = ["boot_update"]
+        t["info"]["bootloader"] = {"state": 0, "state_text": "current", "version": "0002"}
+        with self.assertRaises(ValueError):            # already current
+            self.c.command(MAC, "boot_update")
+        t["info"]["bootloader"]["state"] = 1
+        item = self.c.command(MAC, "boot_update")
+        self.assertEqual(bytes.fromhex(item["bytes"]), bytes([14]))
+
+    def test_parse(self):
+        i = proto.parse_ident(bytes([0x13, 4, 1, 2, 0, 1]))
+        self.assertEqual(i["bootloader"], {"state": 1, "state_text": "update possible", "version": "0002", "last_result": "not needed"})
