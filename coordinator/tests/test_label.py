@@ -94,7 +94,7 @@ class TestSetLabel(unittest.TestCase):
         t = self.c.tag(MAC)
         t["info"]["model"] = {"model": "EL075H3BRA", "type_name": "Kitchen-type 7.5"}
         v = self.c.tag_view(t)
-        self.assertEqual(v["model"]["text"], '7.5" Newton M3, black housing, red')
+        self.assertEqual(v["model"]["text"], '7.5" Newton M3, red, black front, revision A')
         self.assertEqual(v["board"], "Kitchen-type 7.5")
 
 

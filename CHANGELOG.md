@@ -2,6 +2,15 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.5.0
+
+- **The tag's own name** (tags with feature bit 13: nRF52811 0243, 88MZ100 0119, ZBS243 002B and later): the name you
+  give a tag is sent to it as well (cut to what the tag keeps: 20 characters, 19 on a ZBS243), and the tag shows it
+  on its "AP Found" and diagnostics screens. A tag that already has a name, paired with a coordinator that has none
+  for it, gives it its name. When both have one, the coordinator's wins. The tag drawer shows the name on the tag.
+- **Model codes** from more Solum labels: the families H4 and F3 (the latter on a tag whose label says "Silabs"),
+  the housing letter is the front bezel's colour (B black, W white), revision A or C.
+
 ## 2.4.0
 
 - **M3 setup wizard** (Tags, *Set up an M3…*; nRF52811 firmware 0240 and later): a Solum M3 whose factory data

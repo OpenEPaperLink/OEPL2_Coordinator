@@ -563,6 +563,7 @@ class Coordinator:
                 "/".join(info.get("formats", [])), info.get("fw", 0)), kind="tag", details={"identify": info})
             if t.get("setup"):
                 self.setup.on_identify(t)  # the manual flow: the test picture, now that the tag's size is known
+            self._name_on_identify(t, info)
             lp = t.get("label_pending")  # given while pairing: written once the tag says it can keep it
             if lp and t["state"] == "paired":
                 t.pop("label_pending", None)
@@ -811,6 +812,7 @@ class Coordinator:
             self._send_all(aplink.M_JOIN_SET, proto.mac_bytes(mac) + b"\x02")  # no more join answers for it
             self.event(mac, "PAIRED via AP %s" % self.ap_name(link.mac[::-1].hex()), kind="pair")
             self._push_tag(t)
+            self._name_on_identify(t, t.get("info") or {})  # (its identify usually comes just before this check-in)
         if t.get("fw") and ci["fw"] != t["fw"]:
             self.event(mac, "firmware changed: %04x -> %04x" % (t["fw"], ci["fw"]), kind="tag")
         t.update({k: ci[k] for k in ("battery_mv", "temp", "tag_rssi", "tag_lqi", "fw")})
@@ -1129,6 +1131,7 @@ class Coordinator:
             "hw_name": hw[0] if hw else "unknown", "board": hw[0] if t.get("setup") else tagmodel.board_name(t),
             "type": tagmodel.type_name(t), "setup": (t["setup"].get("phase") if t.get("setup") else None),
             "model": tagmodel.model_view(t),
+            "name_on_tag": (t.get("info") or {}).get("name") if proto.supports(t, "name") else None,
             "width": i.get("width") or (hw[1] if hw else None), "height": i.get("height") or (hw[2] if hw else None),
             "colors": i.get("colors"), "fw": t.get("fw"), "fw_hex": "%04x" % t["fw"] if t.get("fw") else None,
             "interval": t.get("interval", DEFAULT_INTERVAL), "effective_interval": eff,
@@ -1164,7 +1167,7 @@ class Coordinator:
             "nfc": bool(caps and caps & proto.CAP_NFC) if caps is not None else None,
             "nfc_info": dict(i.get("nfc") or {}, writable=bool(caps and caps & proto.CAP_NFC) and proto.supports(t, "nfc_write"),
                              last=t.get("nfc"), result=t.get("nfc_result")) if caps and caps & proto.CAP_NFC else None,
-            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update", "diag", "label")},
+            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update", "diag", "label", "name")},
                              clean=bool((i.get("refresh") or {}).get("redraw_opts"))),
             "refresh": ({"modes": i["refresh"]["modes"], "sequence": i["refresh"]["sequence"],
                          "redraw_opts": i["refresh"]["redraw_opts"], "choice": t.get("refresh") or "auto",
@@ -2323,8 +2326,31 @@ class Coordinator:
 
     def set_alias(self, mac, alias):
         with self.lock:
-            self.tag(mac)["alias"] = alias.strip()[:40]
+            t = self.tag(mac)
+            t["alias"] = alias.strip()[:40]
+            self._push_name(t)  # a tag with a name of its own gets the new one (spec/06)
             self._save()
+
+    def _push_name(self, t):
+        """Queue NAME with the coordinator's name for this tag (an earlier one not yet sent goes)."""
+        if t["state"] != "paired" or t.get("setup") or not proto.supports(t, "name"):
+            return
+        n = proto.tag_name(t.get("alias"), (t.get("info") or {}).get("name_max")).encode("ascii")
+        t["queue"] = [i for i in t.get("queue") or [] if not (i.get("name") == "name" and i.get("seq") is None)]
+        self._enqueue(t, {"kind": "command", "name": "name", "bytes": (bytes([proto.CMD_NAME]) + n).hex(),
+                          "label": "name on the tag: %s" % (n.decode() or "(none)")})
+
+    def _name_on_identify(self, t, info):
+        """The tag's name and ours after an identify: it gives us its name when we have none; ours wins otherwise."""
+        if t["state"] != "paired" or t.get("setup") or not proto.supports(t, "name"):
+            return
+        theirs = info.get("name") or ""
+        if not (t.get("alias") or "").strip():
+            if theirs:
+                t["alias"] = theirs
+                self.event(t["mac"], "named %r, the name the tag keeps itself" % theirs, kind="tag")
+        elif proto.tag_name(t["alias"], info.get("name_max")) != theirs:
+            self._push_name(t)
 
     def set_interval(self, mac, secs):
         with self.lock:

@@ -124,6 +124,7 @@ export function updateDrawer() {
       <button class="btn small danger" data-act="forget_now">Forget now</button></dd>` : ""}
     ${t.mac_change ? `<dt>MAC change</dt><dd>to ${esc(t.mac_change.to)}: ${t.mac_change.sent ? "sent, waiting for the tag to check in with it" : "queued"}</dd>` : ""}
     <dt>type</dt><dd>${esc(t.type)} · ${esc(t.board)} (hw ${t.hw ?? "?"})</dd>
+    ${(t.supports || {}).name ? `<dt>name on the tag</dt><dd>${t.name_on_tag ? esc(t.name_on_tag) : '<span class="muted">none yet</span>'}</dd>` : ""}
     ${t.model ? `<dt>label</dt><dd><span class="mono">${esc(t.model.model || "")}</span>${t.model.text ? " · " + esc(t.model.text) : ""}${t.model.type_name ? " · " + esc(t.model.type_name) : ""}</dd>` : ""}
     <dt>firmware</dt><dd>${hex4(t.fw)}${t.pending_firmware ? ` → ${hex4(t.pending_firmware.version)} queued` : t.fw_update ? ` · <b>${esc(t.fw_update.version)} available</b>${t.fw_update.blocked ? ` <span class="muted">(${esc(t.fw_update.blocked)})</span>` : ""}` : ""}</dd>
     <dt>state</dt><dd>${esc(t.state)} / ${esc(t.status)}${t.epd_state ? " · display " + esc(t.epd_state) : ""}</dd>

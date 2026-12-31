@@ -75,3 +75,67 @@ class TestFirstUser(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTagName(unittest.TestCase):
+    """The tag's own name (feature NAME, spec/06)."""
+    def setUp(self):
+        self.d = tempdata({MAC: paired_tag(MAC, caps=0x25)})
+        self.c = coordinator.Coordinator(self.d)
+        self.c._stop = True
+        self.l1 = FakeLink("02aa00fffe000001")
+        self.c.links = {"02aa00fffe000001": self.l1}
+        self.t = self.c.tag(MAC)
+        self.t["info"] = {"features": ["name"]}
+
+    def tearDown(self):
+        cleanup(self.d)
+
+    def names(self):
+        return [bytes.fromhex(i["bytes"]) for i in self.t.get("queue") or [] if i.get("name") == "name"]
+
+    def test_rename_replaces_an_unsent_one(self):
+        self.c.set_alias(MAC, "Kitchen")  # goes out at once (active)
+        self.c.set_alias(MAC, "Kitchen shelf")  # waits behind it
+        self.c.set_alias(MAC, "Kitchen shelf ünder the window")  # replaces the waiting one: 20 chars, '?', no end space
+        self.assertEqual(self.names(), [bytes([18]) + b"Kitchen", bytes([18]) + b"Kitchen shelf ?nder"])
+
+    def test_no_name_takes_the_tags(self):
+        self.t["alias"] = ""
+        self.c._name_on_identify(self.t, {"name": "Hall"})
+        self.assertEqual((self.t["alias"], self.names()), ("Hall", []))
+
+    def test_named_at_pairing_when_the_identify_came_first(self):
+        import aplink
+        from fakes import checkin_body, ev_checkin
+        m = "00000299aabbcc05"
+        self.c.set_pairing(True)
+        self.c._on_event(self.l1, aplink.E_JOIN, ev_join(m))
+        self.c.enter_code(m, "byaz-npsr-hfvj-wnnk")
+        t = self.c.tag(m)
+        t["info"] = {"features": ["name"], "name": "Hall"}  # the identify, before the first check-in
+        self.c._on_event(self.l1, aplink.E_CHECKIN, ev_checkin(m, 5, checkin_body()))
+        self.assertEqual((t["state"], t["alias"]), ("paired", "Hall"))
+
+    def test_ours_wins(self):
+        self.t["alias"] = "Office"
+        self.c._name_on_identify(self.t, {"name": "Hall"})
+        self.assertEqual(self.names(), [bytes([18]) + b"Office"])
+        self.c._name_on_identify(self.t, {"name": "Office"})  # now the same: nothing more
+        self.assertEqual(len(self.names()), 1)
+
+    def test_without_the_feature_nothing(self):
+        self.t["info"] = {}
+        self.c.set_alias(MAC, "Kitchen")
+        self.assertEqual(self.names(), [])
+
+    def test_parse(self):
+        import proto
+        i = proto.parse_ident(bytes([10, 2]) + (1 << 13).to_bytes(2, "little") + bytes([22, 5, 19]) + b"Hall")
+        self.assertEqual((i["name"], i["name_max"], "name" in i["features"]), ("Hall", 19, True))
+
+    def test_the_tags_limit(self):
+        self.t["alias"] = "A name of exactly 20"
+        self.t["info"] = {"features": ["name"], "name_max": 19, "name": "A name of exactly 2"}
+        self.c._name_on_identify(self.t, self.t["info"])  # what it keeps of ours: nothing to send
+        self.assertEqual(self.names(), [])

@@ -27,6 +27,8 @@ SETUP_MAC_PREFIX = "00005354"   # a tag in setup mode: this, then 4 random bytes
 JOIN_FLAG_SETUP = 0x02          # JOIN_REQ flags bit 1
 CMD_SETUP = 16                  # op step args (m3setup.py)
 CMD_LABEL = 17                  # op step args: the infopage's label block (feature bit 12)
+CMD_NAME = 18                   # name(0-20): the tag's own name, printable ASCII (feature bit 13, spec/06)
+NAME_MAX = 20
 JOIN_FLAG_MODEL = 0x04          # JOIN_REQ flags bit 2: the 10-byte model code from the label follows
 CMD_NONE, CMD_IMAGE, CMD_UNPAIR, CMD_REBOOT, CMD_CHANNEL, CMD_USE_AP, CMD_IDENTIFY, CMD_SCAN = 0, 1, 2, 3, 4, 5, 6, 7
 CMD_SET_MAC, CMD_RF_WAKE, CMD_REDRAW = 8, 9, 10  # OEPL2_Protocol spec/06-commands.md
@@ -316,16 +318,24 @@ def cap_names(caps):
 
 IDENT_TYPES = {1: "hw_type", 2: "fw", 3: "size", 4: "layout", 5: "colors", 6: "formats", 7: "transfer", 8: "ota_type",
                9: "ota_url", 10: "features", 11: "build", 12: "eeprom", 13: "nfc", 14: "g5_max_flips",
-               15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader", 20: "setup_report", 21: "model"}
+               15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader", 20: "setup_report", 21: "model",
+               22: "name"}
 BOOT_STATES = {0: "current", 1: "update possible", 2: "unknown bootloader"}
 BOOT_RESULTS = {0: "done", 1: "not needed", 2: "battery too low", 3: "flash protected", 4: "verify failed"}
 # ZBS243 firmware before TLV 0E (<= 001C) decodes G5 into 164-entry flip arrays without bounds checks
 G5_MAX_FLIPS_ZBS_OLD = 156
 FORMAT_BITS = {0: "raw1bpp", 1: "raw2bpp", 2: "g5", 3: "zlib"}
 FEATURE_BITS = {0: "button", 1: "nfc", 2: "led", 3: "rfwake", 4: "temperature", 5: "battery", 6: "redraw",
-                7: "nfc_write", 8: "measure", 9: "storage", 10: "boot_update", 11: "diag", 12: "label"}
+                7: "nfc_write", 8: "measure", 9: "storage", 10: "boot_update", 11: "diag", 12: "label",
+                13: "name"}
 # ZBS243 firmware that predates a feature bit: the version that brought the feature
 FEATURE_SINCE_ZBS = {"redraw": 0x0017, "nfc_write": 0x0012}
+
+
+def tag_name(alias, most=NAME_MAX):
+    """What a tag keeps of a coordinator name: the first `most` characters (its identify TLV 16), other than printable
+    ASCII as '?'."""
+    return "".join(c if 32 <= ord(c) < 127 else "?" for c in (alias or "").strip())[:most or NAME_MAX].rstrip()
 
 
 def supports(t, feature):
@@ -367,6 +377,8 @@ def parse_ident(blob):
         elif t == 7:
             out["transfer"] = {"max_block": 1 << v[0], "max_part": v[1], "burst": v[2], "min_gap_ms": v[3] / 4,
                                "rx_buffers": v[4]}
+        elif t == 22 and len(v) >= 1:  # NAME: max name (spec/06)
+            out["name_max"], out["name"] = v[0], bytes(v[1:]).decode("ascii", "replace")
         elif t in (8, 9, 11):
             out[IDENT_TYPES[t]] = v.decode(errors="replace")
         elif t == 10:

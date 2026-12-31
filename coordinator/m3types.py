@@ -135,9 +135,14 @@ def check_label(text):
 
 # ---- the label's model code (e.g. EL075H3BRA) -------------------------------------------------------------------
 # Our reading of Solum's scheme, from labels seen so far; the parts marked "guess" need more labels to confirm.
-FAMILIES = {"H3": "Newton M3"}
-HOUSINGS = {"W": "white", "B": "black"}   # guess: the 7.5" in black reads B, its FCC id (ELH75H3WRA) W
-INKS = {"R": "red", "Y": "yellow"}        # guess: a BW tag's letter is not known yet
+# From 13 Solum labels (2026-12-31): EL + size in tenths of an inch + family + housing letter + ink + revision.
+# The certification lines (IC, FCC ID, R-R-SLU) carry a base model that may differ (ELH75H3WRA for EL075H3BRA, the
+# 2.7" EL027H3BRA certified as EL029H3WRA): only the MODEL line is the tag's own.
+FAMILIES = {"H3": "Newton M3", "H4": "Newton H4", "F3": "F3 (Silabs)"}  # H4: 1.6" and 2.9", hardware not known yet;
+#                                                                        F3: a 2.6" whose label says "Silabs"
+HOUSINGS = {"W": "white", "B": "black"}  # the front bezel's colour (user, 31 Dec): the back can be grey on both
+INKS = {"R": "red", "Y": "yellow"}  # guess: a BW tag's letter is not known yet
+REVISIONS = {"A", "C"}           # seen: A, and C on the 4.2", 4.3" and the H4 tags (meaning open: not buttons or LED)
 
 
 def decode_model(text):
@@ -154,8 +159,10 @@ def decode_model(text):
         out["guesses"].append("housing letter %s unknown" % housing)
     if ink not in INKS:
         out["guesses"].append("ink letter %s unknown" % ink)
-    out["text"] = "%g\" %s%s%s" % (out["size"], out["family"], ", %s housing" % out["housing"] if out["housing"] else "",
-                                   ", %s" % out["ink"] if out["ink"] else "")
+    if fam in ("H4", "F3"):
+        out["guesses"].append("%s: this firmware may not run on it (not an nRF52811 Newton M3 as far as known)" % fam)
+    out["text"] = "%g\" %s%s%s" % (out["size"], out["family"], ", %s" % out["ink"] if out["ink"] else "",
+                                   ", %s front" % out["housing"] if out["housing"] else "") + (", revision %s" % rev if rev else "")
     return out
 
 
