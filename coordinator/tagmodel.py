@@ -173,6 +173,10 @@ def type_name(t):
     """'2.9" 296×128 BWR' style description of the tag type."""
     i = t.get("info") or {}
     j = t.get("join_info") or {}  # what the JOIN_REQ said, until the tag identifies
+    if i.get("segments"):
+        return "segmented, %d digits" % i["segments"]["digits"]
+    if t.get("hw") == proto.HW_SEG_UK and not i.get("width"):
+        return "segmented"
     w, h = i.get("width") or j.get("width"), i.get("height") or j.get("height")
     hw = proto.HW_TYPES.get(t.get("hw"))
     if not w and hw:

@@ -9,6 +9,7 @@ import { decodeModel, pairTag } from "./pairing.js";
 import { openUpload } from "./upload.js";
 import { openNfc } from "./nfc.js";
 import { ledText, openLed } from "./ledpattern.js";
+import { openSegments, segSvg } from "./segments.js";
 import { bindToggle, evHTML, filterEvents } from "./view-activity.js";
 
 let mac = null;
@@ -65,7 +66,14 @@ export function updateDrawer() {
   setHTML($("#dBadge"), tagBadge(t));
   const ratio = t.width && t.height ? `${t.width} / ${t.height}` : "auto";
   const fig = (id, cap) => `<figure>${id ? `<img src="/api/images/${id}.png" alt="" style="aspect-ratio:${ratio}">` : `<div class="noimg muted small">none</div>`}<figcaption>${esc(cap)}</figcaption></figure>`;
-  setHTML($("#dShots"), t.state === "paired"
+  const sg = t.segments;
+  const segFig = (c, cap) => `<figure>${c && c.digits ? segSvg(sg.layout, c.digits, c.mask) : `<div class="noimg muted small">${c ? "can't be shown" : "not known"}</div>`}<figcaption>${esc(cap)}</figcaption></figure>`;
+  const shots = $("#dShots");  // the pictures open what changes them: the Segments dialog or the image upload
+  if (t.state === "paired") { shots.dataset.act = sg ? "segments" : "upload"; shots.title = sg ? "Set what it shows" : "Send an image"; }
+  else { delete shots.dataset.act; shots.removeAttribute("title"); }
+  setHTML($("#dShots"), t.state === "paired" && sg
+    ? segFig(sg.content, "on screen") + (sg.pending ? segFig(sg.pending, "queued") : "")
+    : t.state === "paired"
     ? fig(t.image_id, "on screen" + (t.image_id ? " · image " + t.image_id : "")) + (t.pending_image ? fig(t.pending_image.id, (t.status === "refreshing" ? "refreshing" : t.progress ? "sending" : "queued") + " · image " + t.pending_image.id) : "")
     : t.state === "accepting"
       ? `<div class="muted small">Code sent: waiting for the tag to confirm it (a few seconds).</div>`
@@ -78,8 +86,9 @@ export function updateDrawer() {
   const rf = t.rf_wake || {};
   const fwu = ex ? t.fw_update : t.fw_update_repo;  // outside expert mode: only updates from the release sources
   setHTML($("#dCmds"), paired ? `
+    ${sg ? `<button class="btn primary" data-act="segments" title="Digits, letters and icons for the segmented display">Show segments…</button>` : `
     <button class="btn primary" data-act="upload">Send an image…</button>
-    <button class="btn" data-act="testcard">Test card</button>
+    <button class="btn" data-act="testcard">Test card</button>`}
     ${(t.supports || {}).clean ? `<button class="btn" data-act="clean" title="Redraw the picture on screen with a refresh that clears ghosting">Clean display</button>` : ""}
     ${t.led ? `<button class="btn" data-act="led" title="Make the tag's LED flash a pattern of colours">LED pattern…</button>` : ""}
     ${(t.supports || {}).measure ? `<button class="btn" data-act="measure" title="Measure the battery now, at rest and with the radio on; the result comes about a second after the tag's next check-in">Measure battery</button>` : ""}
@@ -255,6 +264,7 @@ async function onClick(e) {
   } else if (act === "upload") openUpload(m);
   else if (act === "nfc") openNfc(m);
   else if (act === "led") openLed(m);
+  else if (act === "segments") openSegments(m, S.tags.get(m));
   else if (act === "testcard") {
     try { await post(`/api/tags/${m}/image`, { testcard: true, encrypt: localStorage.getItem("encrypt") === "1" ? "1" : "0" }); toast("Test card queued."); }
     catch (err) { toast(err.message, "error"); }

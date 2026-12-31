@@ -9,6 +9,7 @@ import { modal } from "./dialogs.js";
 import { bindSummary, summaryHTML } from "./summary.js";
 import { openTag, runCommand } from "./tagdetail.js";
 import { openUpload } from "./upload.js";
+import { openSegments, segSvg } from "./segments.js";
 import { pairTag } from "./pairing.js";
 import * as oepl1 from "./oepl1.js";
 import { panel } from "./view-activity.js";
@@ -50,6 +51,12 @@ function imgHTML(id, cls, ratio) {
   return id ? `<img class="${cls}" src="/api/images/${id}.png" alt="" loading="lazy" style="aspect-ratio:${ratio}">` : "";
 }
 
+// a segmented tag: a picture of its display (the queued content while it is on its way)
+function segShot(t) {
+  const c = t.segments.pending || t.segments.content;
+  return c && c.digits ? segSvg(t.segments.layout, c.digits, c.mask) : `<div class="noimg">Segmented display.<br>Nothing sent yet.</div>`;
+}
+
 function ratio(t) { return t.width && t.height ? `${t.width} / ${t.height}` : "1 / 1"; }
 
 function cardHTML(t) {
@@ -59,8 +66,8 @@ function cardHTML(t) {
   const pct = pr ? Math.min(100, Math.round(100 * (pr.done + 1) / pr.blocks)) : 0;
   const q = t.queue.length;
   return `<div class="tcard" data-mac="${esc(t.mac)}">
-    <div class="shot" data-act="detail" title="Open details">
-      ${sh.id ? imgHTML(sh.id, "", ratio(t)) : `<div class="noimg">No picture yet.<br>Drop an image here.</div>`}
+    <div class="shot" data-act="${t.segments ? "segments" : "upload"}" title="${t.segments ? "Set what it shows" : "Send an image"}">
+      ${t.segments ? segShot(t) : sh.id ? imgHTML(sh.id, "", ratio(t)) : `<div class="noimg">No picture yet.<br>Drop an image here.</div>`}
       ${sh.ribbon ? `<span class="ribbon">${esc(sh.ribbon === "sending" ? "sending " + pct + "%" : sh.ribbon)}</span>` : ""}
     </div>
     ${pr && !pr.complete ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}
@@ -79,8 +86,9 @@ function cardHTML(t) {
     </div>
     ${t.note ? `<div class="note">${esc(t.note)}</div>` : ""}
     <div class="acts">
+      ${t.segments ? `<button class="btn small primary" data-act="segments">Segments…</button>` : `
       <button class="btn small primary" data-act="upload">${icon("upload")}Image…</button>
-      <button class="btn small" data-act="testcard">Test card</button>
+      <button class="btn small" data-act="testcard">Test card</button>`}
       ${isExpert() ? `<button class="btn small" data-act="scan" title="Ask the tag to scan for the strongest AP">Scan</button>` : ""}
       <span class="spacer"></span>
       <button class="btn small" data-act="detail">Details</button>
@@ -112,7 +120,11 @@ function pendingHTML(t) {
 
 // ---- list columns: chosen, ordered and sized by the user, remembered in this browser (localStorage "tagCols")
 const COLS = [
-  { id: "img", label: "Image", w: 76, td: t => { const sh = shown(t); return sh.id ? `<img class="thumb" src="/api/images/${sh.id}.png" alt="" loading="lazy">` : `<span class="thumb none"></span>`; }, cls: "wide", nolabel: true },
+  { id: "img", label: "Image", w: 76, td: t => {
+    // the picture opens what changes it (a paired tag): the Segments dialog or the image upload
+    const act = t.state !== "paired" ? "" : t.segments ? ` data-act="segments" title="Set what it shows"` : ` data-act="upload" title="Send an image"`;
+    if (t.segments) { const c = t.segments.pending || t.segments.content; return c && c.digits ? `<span class="thumb segthumb"${act}>${segSvg(t.segments.layout, c.digits, c.mask, 60)}</span>` : `<span class="thumb none"${act}></span>`; }
+    const sh = shown(t); return sh.id ? `<img class="thumb" src="/api/images/${sh.id}.png" alt="" loading="lazy"${act}>` : `<span class="thumb none"${act}></span>`; }, cls: "wide", nolabel: true },
   { id: "name", label: "Name", w: 170, td: t => esc(tagName(t)), cls: "nm" },
   { id: "mac", label: "MAC", w: 150, td: t => esc(t.mac), cls: "mono" },
   { id: "type", label: "Type", w: 170, td: t => `${esc(t.type)}<div class="small muted">${esc(t.board)}</div>` },
@@ -294,7 +306,7 @@ export function mount(el, ctx) {
     e.preventDefault();
     c.classList.remove("drag");
     const f = e.dataTransfer.files[0];
-    if (f) openUpload(c.dataset.mac, f);
+    if (f && !S.tags.get(c.dataset.mac).segments) openUpload(c.dataset.mac, f);
   });
 }
 
@@ -305,6 +317,7 @@ async function onClick(e, ctx) {
   const act = a.dataset.act;
   if (act === "detail") openTag(mac);
   else if (act === "upload") openUpload(mac);
+  else if (act === "segments") openSegments(mac, S.tags.get(mac));
   else if (act === "testcard") {
     try { await post(`/api/tags/${mac}/image`, { testcard: true }); toast("Test card queued."); }
     catch (err) { toast(err.message, "error"); }

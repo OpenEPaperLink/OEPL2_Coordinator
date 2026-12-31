@@ -13,6 +13,7 @@ from PIL import Image, UnidentifiedImageError
 import debugbundle
 import imaging
 import ndef
+import segments
 import proto
 from webapp import blocking, body_json, err, ok
 
@@ -119,6 +120,31 @@ def setup(app, ctx):
         except (ValueError, KeyError) as e:
             return err(e.args[0] if e.args else str(e))
         return ok(item={k: item[k] for k in ("id", "name", "label")}, tag=view(t["mac"]))
+
+    @r.post("/api/tags/{mac}/segments")
+    async def segments_send(req):
+        """{groups: [text per row] | {row: text}, icons: [name], inverted}: what a segmented tag shows (queued)."""
+        t = tag_or_404(req)
+        b = await body_json(req)
+        try:
+            item = c.command(t["mac"], "segments", {k: b[k] for k in ("groups", "icons", "inverted") if k in b})
+        except (ValueError, KeyError, TypeError) as e:
+            return err(e.args[0] if e.args else str(e))
+        return ok(item={k: item[k] for k in ("id", "name", "label")}, tag=view(t["mac"]))
+
+    @r.post("/api/tags/{mac}/segments/preview")
+    async def segments_preview(req):
+        """The same body: {digits: [a..g bits per digit], mask: icon bits}, or {error} while the text doesn't fit."""
+        t = tag_or_404(req)
+        b = await body_json(req)
+        lay = (t.get("info") or {}).get("segments")
+        if not lay:
+            return err("this tag has no segmented display")
+        try:
+            keep, digits, mask = segments.normalise(lay, {k: b[k] for k in ("groups", "icons", "inverted") if k in b})
+        except (ValueError, TypeError) as e:
+            return ok(error=str(e))
+        return ok(digits=digits, mask=mask, label=segments.label(keep))
 
     @r.get("/api/tags/{mac}/debug-bundle")
     async def bundle(req):

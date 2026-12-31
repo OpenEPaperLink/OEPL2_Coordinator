@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
 import led
 import refresh
+import segments
 
 PAN = 0x4F32
 CHANNELS = (15, 20, 25, 26)
@@ -28,6 +29,7 @@ JOIN_FLAG_SETUP = 0x02          # JOIN_REQ flags bit 1
 CMD_SETUP = 16                  # op step args (m3setup.py)
 CMD_LABEL = 17                  # op step args: the infopage's label block (feature bit 12)
 CMD_NAME = 18                   # name(0-20): the tag's own name, printable ASCII (feature bit 13, spec/06)
+CMD_SEGMENTS = segments.CMD_SEGMENTS  # 19: id(4) digits(n) icons(2): a segmented display (feature bit 14, segments.py)
 NAME_MAX = 20
 JOIN_FLAG_MODEL = 0x04          # JOIN_REQ flags bit 2: the 10-byte model code from the label follows
 CMD_NONE, CMD_IMAGE, CMD_UNPAIR, CMD_REBOOT, CMD_CHANNEL, CMD_USE_AP, CMD_IDENTIFY, CMD_SCAN = 0, 1, 2, 3, 4, 5, 6, 7
@@ -94,6 +96,7 @@ def parse_fw(blob, chip="zbs243"):
     return {"build": build, "version": int(ver, 16)}
 
 # OEPL hw types we know how to draw for: (name, width, height, rotate for the 2bpp buffer)
+HW_SEG_UK = 0xF0  # OEPL's SOLUM_SEG_UK: the segmented tag (SLT-EM007), no pixels (not in HW_TYPES: no dims)
 HW_TYPES = {
     0x00: ("1.54\" BWR (SSD1619)", 152, 152, 0),
     0x01: ("2.9\" BWR (SSD1619)", 296, 128, 1),
@@ -123,10 +126,25 @@ def luhn_check(data):
     return ALPHABET[(24 - total) % 24]
 
 
+def luhn_digit(data):
+    """The usual Luhn check digit (mod 10): codes of tags that show digits only (the segmented tag)."""
+    factor, total = 2, 0
+    for ch in reversed(data):
+        add = factor * int(ch)
+        factor = 1 if factor == 2 else 2
+        total += add // 10 + add % 10
+    return str((10 - total % 10) % 10)
+
+
 def check_code(text):
     """-> (letters, state): state 'ok' (16 letters, check letter right), 'legacy' (15 letters, older tag firmware:
-    can't be checked), 'typo' (16 letters, check letter wrong), 'short'/'long'/'bad' otherwise."""
-    c = "".join(ch for ch in text.lower() if ch.isalpha())
+    can't be checked), 'typo' (16 letters, check letter wrong), 'short'/'long'/'bad' otherwise. A code of digits only
+    (16: 15 random digits and a Luhn check digit) is a segmented tag's; it has no legacy form."""
+    c = "".join(ch for ch in text.lower() if ch.isalnum())
+    if c and c.isdigit() and c.isascii():
+        if len(c) == CODE_LEN + 1:
+            return c, "ok" if luhn_digit(c[:CODE_LEN]) == c[CODE_LEN] else "typo"
+        return c, "short" if len(c) <= CODE_LEN else "long"
     if any(ch not in ALPHABET for ch in c):
         return c, "bad"
     if len(c) == CODE_LEN + 1:
@@ -142,7 +160,7 @@ def normalize_code(text):
     if state == "typo":
         raise ValueError("this code has a typo (the check letter doesn't match)")
     if state not in ("ok", "legacy"):
-        raise ValueError("a code is 16 letters (15 on older tags) from %s" % ALPHABET)
+        raise ValueError("a code is 16 letters (15 on older tags) from %s, or 16 digits" % ALPHABET)
     return c[:CODE_LEN]
 
 
@@ -319,7 +337,7 @@ def cap_names(caps):
 IDENT_TYPES = {1: "hw_type", 2: "fw", 3: "size", 4: "layout", 5: "colors", 6: "formats", 7: "transfer", 8: "ota_type",
                9: "ota_url", 10: "features", 11: "build", 12: "eeprom", 13: "nfc", 14: "g5_max_flips",
                15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader", 20: "setup_report", 21: "model",
-               22: "name"}
+               22: "name", 23: "segments", 24: "fw_max"}
 BOOT_STATES = {0: "current", 1: "update possible", 2: "unknown bootloader",
                3: "update unfinished"}  # 3: page 0 is the stub (power lost mid-update): no firmware update until done
 BOOT_RESULTS = {0: "done", 1: "not needed", 2: "battery too low", 3: "flash protected", 4: "verify failed"}
@@ -328,7 +346,7 @@ G5_MAX_FLIPS_ZBS_OLD = 156
 FORMAT_BITS = {0: "raw1bpp", 1: "raw2bpp", 2: "g5", 3: "zlib"}
 FEATURE_BITS = {0: "button", 1: "nfc", 2: "led", 3: "rfwake", 4: "temperature", 5: "battery", 6: "redraw",
                 7: "nfc_write", 8: "measure", 9: "storage", 10: "boot_update", 11: "diag", 12: "label",
-                13: "name"}
+                13: "name", 14: "segments"}
 # ZBS243 firmware that predates a feature bit: the version that brought the feature
 FEATURE_SINCE_ZBS = {"redraw": 0x0017, "nfc_write": 0x0012}
 
@@ -386,6 +404,14 @@ def parse_ident(blob):
         elif t == 7:
             out["transfer"] = {"max_block": 1 << v[0], "max_part": v[1], "burst": v[2], "min_gap_ms": v[3] / 4,
                                "rx_buffers": v[4]}
+        elif t == 24 and len(v) >= 4:  # FW_MAX: the largest firmware image the tag takes (spec/07, /10)
+            out["fw_max"] = struct.unpack("<I", v[:4])[0]
+        elif t == 23:  # SEGMENTS: a segmented display's digits, rows and icons (segments.py)
+            lay = segments.parse_desc(v)
+            if lay:
+                out["segments"] = lay
+            else:
+                out["tlv_23"] = bytes(v).hex()
         elif t == 22 and len(v) >= 1:  # NAME: max name (spec/06); anything but printable ASCII is not a name
             nm = bytes(v[1:])
             ok = all(32 <= c < 127 for c in nm)

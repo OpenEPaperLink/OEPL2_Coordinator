@@ -124,8 +124,22 @@ export function luhnCheck(d) {
   }
   return ALPHA[(24 - sum) % 24];
 }
+// segmented tags show 16 digits: 15 random ones and the usual Luhn check digit (mod 10)
+export function luhnDigit(d) {
+  let factor = 2, sum = 0;
+  for (let i = d.length - 1; i >= 0; i--) {
+    const add = factor * +d[i];
+    factor = factor === 2 ? 1 : 2;
+    sum += Math.floor(add / 10) + add % 10;
+  }
+  return String((10 - sum % 10) % 10);
+}
 export function codeState(text) {
-  const c = text.toLowerCase().replace(/[^a-z]/g, "");
+  const c = text.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (c && /^[0-9]+$/.test(c)) {
+    if (c.length === 16) return luhnDigit(c.slice(0, 15)) === c[15] ? "ok" : "typo";
+    return c.length < 16 ? "short" : "long";
+  }
   if ([...c].some(ch => !ALPHA.includes(ch))) return "bad";
   if (c.length === 16) return luhnCheck(c.slice(0, 15)) === c[15] ? "ok" : "typo";
   if (c.length === 15) return "legacy";
@@ -133,25 +147,29 @@ export function codeState(text) {
 }
 export const CODE_TEXT = {
   ok: "✓ code looks right", typo: "✗ typo somewhere: the check letter doesn't match",
-  legacy: "15 letters: an older tag, can't be checked in advance", bad: "✗ the letters l and o don't occur in codes",
+  legacy: "15 letters: an older tag, can't be checked in advance", bad: "✗ letters only, or digits only (no l or o)",
   long: "✗ too many letters", short: "",
 };
-// Typing or pasting a code: lower case, only letters, a hyphen after every 4 ("chbscvak" -> "chbs-cvak"). The caret
-// stays after the same letter; backspace over a hyphen removes the letter in front of it.
+// Typing or pasting a code: lower case, only letters and digits, a hyphen after every 4 ("chbscvak" -> "chbs-cvak"). Typing
+// at the end, the hyphen comes as soon as a group is complete ("chbs" -> "chbs-"), up to the last group. The caret stays
+// after the same letter; backspace over a hyphen removes the letter in front of it.
 export function formatCodeInput(input, ev) {
   const v = input.value, pos = input.selectionStart ?? v.length;
-  let before = v.slice(0, pos).toLowerCase().replace(/[^a-z]/g, "");
-  let after = v.slice(pos).toLowerCase().replace(/[^a-z]/g, "");
+  let before = v.slice(0, pos).toLowerCase().replace(/[^a-z0-9]/g, "");
+  let after = v.slice(pos).toLowerCase().replace(/[^a-z0-9]/g, "");
   const old = input._codeLetters ?? (before + after).length;
   if (ev && ev.inputType === "deleteContentBackward" && before.length + after.length === old && before.length)
     before = before.slice(0, -1);  // the hyphen went: take the letter before it too
   const letters = before + after;
   const fmt = s => s.replace(/(.{4})(?=.)/g, "$1-");
-  const out = fmt(letters);
+  const typing = !ev || !ev.inputType || ev.inputType.startsWith("insert");
+  const groupDone = typing && !after.length && letters.length && letters.length % 4 === 0 && letters.length < 16;
+  const out = fmt(letters) + (groupDone ? "-" : "");
   input._codeLetters = letters.length;
   if (out === v) return;
   input.value = out;
-  const caret = before.length + Math.floor(Math.max(before.length - 1, 0) / 4) + (before.length && before.length % 4 === 0 && after.length ? 1 : 0);
+  const caret = groupDone ? out.length
+    : before.length + Math.floor(Math.max(before.length - 1, 0) / 4) + (before.length && before.length % 4 === 0 && after.length ? 1 : 0);
   if (document.activeElement === input) input.setSelectionRange(caret, caret);
 }
 export function showCodeState(input, stateEl, button, ev) {

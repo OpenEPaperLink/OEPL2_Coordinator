@@ -26,6 +26,7 @@ import proto
 import led
 import m3setup
 import refresh
+import segments
 import tagfirmware
 import tagmodel
 from pairing import PairingWindow
@@ -720,6 +721,41 @@ class Coordinator:
         p["pending"], p["item"] = True, item["id"]
         self.event(t["mac"], "LED pattern sent again after the reboot", kind="queue")
 
+    @staticmethod
+    def _segments_view(t, q):
+        """Layout, the content on screen and the newest queued content, each with its digit patterns and icon bits
+        (for the web UI's picture of the display)."""
+        lay = t["info"]["segments"]
+        def shown(c):
+            if not c:
+                return None
+            try:
+                _, digits, mask = segments.normalise(lay, c)
+            except ValueError:
+                return dict(c, digits=None, mask=None)
+            return dict(c, digits=digits, mask=mask)
+        pend = [it.get("args") for it in q if it["name"] == "segments"]
+        return {"layout": lay, "content": shown(t.get("segments")), "pending": shown(pend[-1] if pend else None)}
+
+    def _segments_after_boot(self, t):
+        """A segmented tag keeps its content in RAM only (no flash): after a reboot the panel still shows it, but the
+        tag no longer knows it. Send it again, unless newer content is queued anyway."""
+        c = t.get("segments")
+        lay = (t.get("info") or {}).get("segments")
+        if not c or not lay or t["state"] != "paired":
+            return
+        if any(it["name"] == "segments" for it in t.get("queue") or []):
+            return
+        try:
+            keep, digits, mask = segments.normalise(lay, c)
+        except ValueError as e:  # the tag describes itself differently now
+            self.event(t["mac"], "segments not sent again after the reboot: %s" % e, kind="queue", level="warn")
+            return
+        cid = self._new_image_id()
+        self._enqueue(t, {"kind": "command", "name": "segments", "label": segments.label(keep) + " (again, after a reboot)",
+                          "args": keep, "content_id": cid, "bytes": segments.encode(cid, digits, mask).hex()})
+        self.event(t["mac"], "segments sent again after the reboot", kind="queue")
+
     def _refresh_done(self, t, rd, now):
         """CHECKIN TLV 09: the refresh that really ran."""
         t["refresh_last"] = dict(rd, at=now)
@@ -828,6 +864,7 @@ class Coordinator:
             self._led_state(t, ci["led_state"], now)
         if ci["flags"] & proto.CI_BOOT:
             self._led_after_boot(t, now)
+            self._segments_after_boot(t)
         t["last_checkin"] = det
         if ci.get("caps") is not None:
             t["caps"] = ci["caps"]
@@ -970,6 +1007,8 @@ class Coordinator:
         self.event(mac, "%s delivered" % h.get("label", h["name"]), kind="queue")
         if h["name"] == "led":
             self._led_acked(t, h)
+        if h["name"] == "segments":  # what the panel shows: sent again after a reboot (the tag keeps it in RAM)
+            t["segments"] = dict(h["args"], content_id=h.get("content_id"), shown_at=time.time())
         if h["name"] == "storage":
             self.event(mac, "storage mode confirmed: the tag forgets its key, blanks its screen and sleeps until its "
                             "power is removed; forgetting it here", kind="tag")
@@ -977,6 +1016,7 @@ class Coordinator:
             return
         if h["name"] == "unpair":
             t["state"], t["key"] = "pending", None
+            t.pop("segments", None)
             dropped = len(t.get("queue") or [])
             t["queue"] = []
             self.progress.pop(mac, None)
@@ -1167,7 +1207,7 @@ class Coordinator:
             "nfc": bool(caps and caps & proto.CAP_NFC) if caps is not None else None,
             "nfc_info": dict(i.get("nfc") or {}, writable=bool(caps and caps & proto.CAP_NFC) and proto.supports(t, "nfc_write"),
                              last=t.get("nfc"), result=t.get("nfc_result")) if caps and caps & proto.CAP_NFC else None,
-            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update", "diag", "label", "name")},
+            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update", "diag", "label", "name", "segments")},
                              clean=bool((i.get("refresh") or {}).get("redraw_opts"))),
             "refresh": ({"modes": i["refresh"]["modes"], "sequence": i["refresh"]["sequence"],
                          "redraw_opts": i["refresh"]["redraw_opts"], "choice": t.get("refresh") or "auto",
@@ -1180,6 +1220,7 @@ class Coordinator:
             "mac_change": t.get("mac_change"), "previous_macs": t.get("previous_macs", []),
             "forget_pending": t.get("forget_pending"),
             "info": i, "last_checkin": t.get("last_checkin"),
+            "segments": self._segments_view(t, q) if i.get("segments") else None,
         }
         return d
 
@@ -1305,6 +1346,16 @@ class Coordinator:
             raise ValueError("tag is not paired")
         return t
 
+    @staticmethod
+    def _no_flash(t, what):
+        """A segmented tag without external flash (identify: SEGMENTS, no EEPROM size) shows segments only. Firmware
+        it takes when it says how large an image may be (identify TLV 18 FW_MAX: staged in its internal flash)."""
+        i = t.get("info") or {}
+        if what == "firmware updates" and i.get("fw_max"):
+            return
+        if i.get("segments") and not i.get("eeprom"):
+            raise ValueError("this is a segmented tag without flash: it takes no %s, only segments" % what)
+
     def _new_image_id(self):
         iid = self.state["next_image_id"]
         self.state["next_image_id"] = iid + 1
@@ -1340,6 +1391,7 @@ class Coordinator:
     def set_image(self, mac, raw, preview_png, encrypt=False, compress=True, no_draw=False, refresh_choice=None):
         with self.lock:
             t = self._paired(mac)
+            self._no_flash(t, "pictures")
             info = t.get("info") or {}
             inks = refresh.inks_used(raw, self.tag_dims(t))
             modes, opts = self._refresh_plan(t, refresh_choice, inks)
@@ -1376,7 +1428,11 @@ class Coordinator:
         """Queue an OTA firmware update. The image must be OEPL2 tag firmware for the tag's own build unless forced."""
         with self.lock:
             t = self._paired(mac)
+            self._no_flash(t, "firmware updates")
             fw = proto.parse_fw(blob, proto.fw_chip((t.get("info") or {}).get("ota_type")))
+            most = (t.get("info") or {}).get("fw_max")
+            if most and len(blob) > most:  # (forced or not: the tag has no room for it)
+                raise ValueError("%d bytes: this tag takes firmware images of at most %d bytes" % (len(blob), most))
             mine = (t.get("info") or {}).get("build")
             if not force and mine and fw["build"] != mine:
                 raise ValueError("this image is for %s, the tag is %s (force to override)" % (fw["build"], mine))
@@ -1410,6 +1466,7 @@ class Coordinator:
         """Queue NFC content (NDEF records, see ndef.py) for a tag that reports an NFC chip (fw 0012+)."""
         with self.lock:
             t = self._paired(mac)
+            self._no_flash(t, "NFC content")
             if not (t.get("caps") or 0) & proto.CAP_NFC:
                 raise ValueError("this tag does not report an NFC chip")
             nfc = (t.get("info") or {}).get("nfc") or {}
@@ -1586,8 +1643,8 @@ class Coordinator:
         """The newest library file for this tag's build if it is newer than what the tag runs, with why it can't be
         sent yet (None: it can). repo_only: from release sources only (what the UI offers outside expert mode)."""
         i = t.get("info") or {}
-        if t["state"] != "paired" or not i.get("build"):
-            return None
+        if t["state"] != "paired" or not i.get("build") or (i.get("segments") and not i.get("eeprom") and not i.get("fw_max")):
+            return None  # (a segmented tag without flash and FW_MAX has nowhere to receive firmware)
         e = self.tagfw.newest(i["build"], proto.fw_chip(i.get("ota_type")), repo_only)
         if not e or (t.get("fw") is not None and e["version"] <= t["fw"]):
             return None
@@ -1884,6 +1941,17 @@ class Coordinator:
                 item = {"kind": "command", "name": "boot_update", "label": "update the bootloader to %s%s" % (
                     bl.get("version"), " (test: stop at %d)" % halt if halt else ""),
                         "bytes": (bytes([proto.CMD_BOOT_UPDATE]) + (bytes([halt]) if halt else b"")).hex()}
+            elif cmd == "segments":
+                lay = (t.get("info") or {}).get("segments")
+                if not proto.supports(t, "segments") or not lay:
+                    raise ValueError("this tag has no segmented display (identify feature bit 14, TLV 17)")
+                keep, digits, mask = segments.normalise(lay, args)
+                cid = self._new_image_id()
+                item = {"kind": "command", "name": "segments", "label": segments.label(keep), "args": keep,
+                        "content_id": cid, "bytes": segments.encode(cid, digits, mask).hex()}
+                # newer content replaces content that has not gone out yet
+                for old in [it for it in t.get("queue") or [] if it["name"] == "segments" and it.get("seq") is None]:
+                    cmdqueue.remove(t, old["id"])
             elif cmd == "storage":
                 if not proto.supports(t, "storage"):
                     raise ValueError("this tag does not report storage mode (identify feature bit 9)")

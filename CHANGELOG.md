@@ -2,6 +2,23 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.7.0
+
+- **Typing a pairing code:** the dash appears as soon as a group of four is complete.
+- **A tag's picture** (its card, its list thumbnail, the details drawer) opens what changes it: the image upload, or
+  the Segments dialog for a segmented tag. Details are still a click on the rest of the card or row.
+- **The segmented tag** (Solum SLT-EM007 UK, ZBS243 firmware 002C, build `SEG_UK`):
+  - Pairing with its 16-digit code (15 digits and a check digit; the code field takes letters or digits).
+  - Content as text per row plus icons, right-aligned or on the row's decimal point, black on white or white on
+    black: `POST /api/tags/{mac}/segments` (and `/segments/preview`), and a *Segments…* dialog with a live preview in
+    the web UI. The tag's card, its list row and the dialog show a picture of the display as it looks. Upper and
+    lower case each get their own 7-segment shape where the segments allow it (H h, U u, O o, C c, N n, I i, A a, E e,
+    L l...). A row takes no character it couldn't show. Content is sent again after the tag restarts.
+  - Firmware updates only to a tag that reports how large an image it takes (identify TLV 18, FW_MAX), and never a
+    bigger one. No pictures and no NFC (the tag has no flash for them).
+  - See docs/api.md and OEPL2_Protocol spec/06 (command 19 SEGMENTS) and spec/07 (identify TLVs 17 and 18, feature
+    bit 14).
+
 ## 2.6.1
 
 - **A bootloader update cut short by a power loss** (nRF52811 0246 and later report it as bootloader state 3,
