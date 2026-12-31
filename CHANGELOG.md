@@ -2,7 +2,7 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
-## Unreleased
+## 2.3.1
 
 - **Update bootloader** (tags with feature bit 10 that report an update possible, nRF52811 022F and later): a button
   in the tag drawer, behind a warning and a confirm box. The tag replaces its bootloader only on this command.
