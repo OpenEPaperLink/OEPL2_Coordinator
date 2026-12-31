@@ -74,7 +74,10 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 | `POST /api/tags/{mac}/nfc/preview` | `{records}` | size check only: `{bytes, capacity, fits}`, or `{error}` while incomplete |
 | `GET /api/pairing` / `POST /api/pairing` | `{open: bool, seconds?}` | the pairing window (default 300 s, then it closes by itself) |
 
-**Commands** (`cmd`): `storage` (storage mode, tags with `supports.storage`: the tag confirms, forgets its key, blanks its
+**Commands** (`cmd`): `diag` + optional `seconds` (0-3600, default about a minute: the tag shows its diagnostics
+screen, then its picture again; tags with `supports.diag`, identify feature bit 11), `boot_update` (replace the
+bootloader: tags with `supports.boot_update` whose `info.bootloader.state` is 1), `use_ap` + `ap` (move the tag to that
+AP without a scan), `storage` (storage mode, tags with `supports.storage`: the tag confirms, forgets its key, blanks its
 screen and sleeps until its power is removed; the coordinator forgets it at the confirmation), `scan` (look for the strongest AP), `identify`, `reboot`, `unpair`, `measure` (battery now, at
 rest and with the radio on; only for tags that report it: identify feature bit 8), `clean` (redraw the picture on
 screen with the quickest clearing refresh; tags whose TLV 0F has flags bit0), `set_mac` + `mac`
@@ -192,6 +195,7 @@ one (in place).
 | `GET /api/firmware/tag` | | the tag firmware library: `{files: [{id, name, chip, build, version, version_hex, sha256, size, source, requires, blocked}], sources, tag_urls: [{url, domain, allowed, tags, in_sources}], domains, auto_check, last_check, last_fetch}` |
 | `POST /api/firmware/tag` | multipart `file` | add a file to the tag firmware library (checked as OEPL2 tag firmware for one of the chips) |
 | `DELETE /api/firmware/tag/{id}` | | remove a library file |
+| `DELETE /api/firmware` | | remove every downloaded and uploaded firmware file, AP and tag (local builds stay, and the tag files an OEPL1 migration in flight needs): `{removed, kept}` |
 | `PUT /api/firmware/domains` | `{domain, allowed}` | allow (or stop allowing) firmware from tags' own URLs (identify TLV 09) on a domain. A tag's URL is only used for that tag's own build |
 | `PUT /api/firmware/auto_check` | `{on}` | check the sources once a day (default on; the first check comes 10 minutes after start). Nothing installs by itself |
 | `POST /api/aps/firmware/upload` | multipart `file` | add a file (must be OEPL2 AP firmware) |

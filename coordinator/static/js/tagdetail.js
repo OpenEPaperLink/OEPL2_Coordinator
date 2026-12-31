@@ -76,14 +76,15 @@ export function updateDrawer() {
 
   const paired = t.state === "paired";
   const rf = t.rf_wake || {};
+  const fwu = ex ? t.fw_update : t.fw_update_repo;  // outside expert mode: only updates from the release sources
   setHTML($("#dCmds"), paired ? `
     <button class="btn primary" data-act="upload">Send an image…</button>
     <button class="btn" data-act="testcard">Test card</button>
     ${(t.supports || {}).clean ? `<button class="btn" data-act="clean" title="Redraw the picture on screen with a refresh that clears ghosting">Clean display</button>` : ""}
     ${t.led ? `<button class="btn" data-act="led" title="Make the tag's LED flash a pattern of colours">LED pattern…</button>` : ""}
     ${(t.supports || {}).measure ? `<button class="btn" data-act="measure" title="Measure the battery now, at rest and with the radio on; the result comes about a second after the tag's next check-in">Measure battery</button>` : ""}
-    ${t.fw_update ? `<button class="btn primary" data-act="fw_update" ${t.fw_update.blocked ? `disabled title="${esc(t.fw_update.blocked)}"` : `title="${esc(t.fw_update.name)}, from the firmware library"`}>Update to ${esc(t.fw_update.version)}</button>` : ""}
-    <button class="btn" data-act="firmware">Firmware update…</button>
+    ${fwu ? `<button class="btn primary" data-act="fw_update" ${fwu.blocked ? `disabled title="${esc(fwu.blocked)}"` : `title="${esc(fwu.name)}, from the firmware library"`}>Update to ${esc(fwu.version)}</button>` : ""}
+    ${ex ? `<button class="btn" data-act="firmware" title="Send any firmware file (expert): an upload, or another version">Firmware update…</button>` : ""}
     ${t.nfc_info ? `<button class="btn" data-act="nfc" ${t.nfc_info.writable ? "" : 'disabled title="needs tag firmware 0012 or later"'}>NFC content…</button>` : ""}
     ${ex ? `<button class="btn" data-act="identify" title="Ask the tag to send its identify packet again">Identify</button>
     <button class="btn" data-act="scan" title="Scan all channels for the strongest AP">Scan for best AP</button>
@@ -92,6 +93,7 @@ export function updateDrawer() {
     <button class="btn" data-act="set_mac" ${t.caps == null ? 'disabled title="needs tag firmware 0010 or later"' : ""}>Change MAC…</button>
     ${rf.supported ? `<label class="switch" title="Wake on radio activity while sleeping. Costs some battery."><input type="checkbox" data-act-change="rf_wake" ${rf.enabled ? "checked" : ""}><span class="track"></span><span class="small">RF wake</span></label>` : ""}` : ""}
     ${(t.supports || {}).boot_update && ((t.info || {}).bootloader || {}).state === 1 ? `<button class="btn danger" data-act="boot_update" title="Replace the tag's bootloader with the newer one its firmware carries">Update bootloader…</button>` : ""}
+    ${(t.supports || {}).diag ? `<button class="btn" data-act="diag" title="The tag shows its diagnostics screen for about a minute, then its picture again">Show diagnostics</button>` : ""}
     ${(t.supports || {}).storage ? `<button class="btn" data-act="storage" title="Prepare the tag to be stored without a battery: blank screen, forgets its pairing, sleeps">Storage mode…</button>` : ""}
     <button class="btn danger" data-act="unpair">Unpair</button>
     <button class="btn danger" data-act="forget">Forget</button>
@@ -268,13 +270,15 @@ async function onClick(e) {
         return true;
       });
     if (v) toast("MAC change queued.");
+  } else if (act === "diag") {
+    runCommand(m, "diag", {});
   } else if (act === "redraw") {
     const v = await chooseDialog("Redraw " + tagName(S.tags.get(m)) + "?", "The tag draws its stored image again at its next check-in. " +
       "“With both icons” adds the no-signal and low-battery icons, to check where they go; “As normal” draws it as it should look.",
       [{ text: "As normal", value: "normal" }, { text: "With both icons", value: "icons", cls: "primary" }]);
     if (v) runCommand(m, "redraw", { icons: v === "icons" ? ["no-signal", "battery"] : [] });
   } else if (act === "fw_update") {
-    const u = (S.tags.get(m) || {}).fw_update;
+    const tt = S.tags.get(m) || {}, u = isExpert() ? tt.fw_update : tt.fw_update_repo;
     if (!u || !await confirmDialog("Update to firmware " + u.version + "?", "Sends " + u.name + " to " + tagName(S.tags.get(m)) +
       " at its next check-in. It takes a minute or two; keep the tag powered meanwhile.", "Update")) return;
     try {

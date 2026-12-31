@@ -42,7 +42,7 @@ export function mount(el) {
         <label class="switch"><input type="checkbox" id="fwAuto"><span class="track"></span><span>Check once a day</span></label>
         <div id="fwTagUrls"></div>
         <div class="small muted" id="fwLast"></div>
-        <div class="row end"><button class="btn primary" type="submit">Save</button></div>
+        <div class="row end"><button class="btn danger" type="button" id="fwRemoveAll" title="Delete every downloaded and uploaded firmware file (AP and tag)">Remove all firmware…</button><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>
       </form></div>
     <div class="panel"><header><h3>Tag firmware library</h3><span class="spacer"></span><button class="btn small" id="tfUp">Upload a .bin…</button><input type="file" id="tfFile" accept=".bin" hidden></header>
       <div class="body flush" id="tfList"></div></div>
@@ -107,6 +107,11 @@ export function mount(el) {
   $("#fwForm", el).addEventListener("submit", async e => {
     e.preventDefault();
     try { await put("/api/aps/firmware/sources", { sources: $("#fwSrc").value.split("\n") }); toast("Firmware sources saved."); }
+    catch (err) { toast(err.message, "error"); }
+  });
+  $("#fwRemoveAll", el).addEventListener("click", async () => {
+    if (!await confirmDialog("Remove all firmware?", "Deletes every downloaded and uploaded firmware file, for APs and tags. Local builds stay, and so do the files an OEPL1 migration in progress still needs. The next check (now, or the daily one) downloads what your network needs again.", "Remove all")) return;
+    try { const r = await del("/api/firmware"); toast(`Removed ${r.removed} file${r.removed === 1 ? "" : "s"}${r.kept ? `, kept ${r.kept} for a migration` : ""}.`); }
     catch (err) { toast(err.message, "error"); }
   });
   $("#fwCheck", el).addEventListener("click", async e => {

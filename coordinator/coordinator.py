@@ -742,7 +742,7 @@ class Coordinator:
     def _checkin(self, t, ci, sent_seq, link, ctr, rssi, lqi):
         mac = t["mac"]
         now = time.time()
-        if mac in self.state.get("oepl1", {}):  # back on OEPL2 with its old key (OEPL1 had been put on it)
+        if self.oepl1._match(mac):  # back on OEPL2 with its old key (OEPL1 had been put on it), or a migration
             self.oepl1.joined(mac, paired=True)
         det = self._checkin_details(t, ci, sent_seq, link, ctr, rssi, lqi)
         caps = ci["caps"] if ci.get("caps") is not None else t.get("caps")  # sent after boot (or a change) only
@@ -1102,14 +1102,14 @@ class Coordinator:
                                      cost=led.cost(i["led"], t["led"]["flashes"]))
                      if t.get("led") else None} if i.get("led") else None),
             "power": dict(i["power"], baseline=led.baseline(i["power"], eff)) if i.get("power") else None,
-            "fw_update": self.tag_fw_update(t), "ota_url": i.get("ota_url"),
+            "fw_update": self.tag_fw_update(t), "fw_update_repo": self.tag_fw_update(t, True), "ota_url": i.get("ota_url"),
             "last_reset_reason": t.get("last_reset_reason"), "last_boot": t.get("last_boot"),
             "rf_wake": {"supported": bool(caps and caps & proto.CAP_RF_WAKE),
                         "enabled": bool(caps and caps & proto.CAP_RF_WAKE_ON)},
             "nfc": bool(caps and caps & proto.CAP_NFC) if caps is not None else None,
             "nfc_info": dict(i.get("nfc") or {}, writable=bool(caps and caps & proto.CAP_NFC) and proto.supports(t, "nfc_write"),
                              last=t.get("nfc"), result=t.get("nfc_result")) if caps and caps & proto.CAP_NFC else None,
-            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update")},
+            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update", "diag")},
                              clean=bool((i.get("refresh") or {}).get("redraw_opts"))),
             "refresh": ({"modes": i["refresh"]["modes"], "sequence": i["refresh"]["sequence"],
                          "redraw_opts": i["refresh"]["redraw_opts"], "choice": t.get("refresh") or "auto",
@@ -1141,6 +1141,7 @@ class Coordinator:
                 "free_heap": ((self.ap_stats.get(mac) or {}).get("last") or {}).get("free_heap") or link.free_heap,
                 "on_trial": link.on_trial, "keys": len(self.ap_keys.get(mac, ())),
                 "ota_capable": (link.fw or 0) >= aplink.AP_FW_ON_DEMAND, "ota": self.ap_ota.get(mac),
+                "fw_update_repo": self.ap_fw_update(mac, link),
                 "stats": self.ap_stats.get(mac),
                 "clients": sum(1 for t in self.state["tags"].values() if t.get("ap") == mac and t["state"] == "paired"),
                 "tags": sum(1 for t in self.state["tags"].values() if t.get("ap") == mac and t["state"] == "paired")}
@@ -1389,6 +1390,25 @@ class Coordinator:
         threading.Thread(target=run, daemon=True).start()
         return st
 
+    def ap_fw_update(self, mac, link):
+        """The newest app image from a release source that fits this AP and is newer than what it runs, or None.
+        The library list is read again only when its folder changed."""
+        try:
+            m = os.stat(self.fwlib.dir).st_mtime
+        except OSError:
+            return None
+        if getattr(self, "_aplib_cache", (None,))[0] != m:
+            self._aplib_cache = (m, [e for e in self.fwlib.list() if e["source"] == "download" and e["kind"] == "app"])
+        best = None
+        for e in self._aplib_cache[1]:
+            try:
+                v = int(str(e["version"]), 16)
+            except ValueError:
+                continue
+            if v > (link.fw or 0) and self.ap_compat(mac, e)[0] and (not best or v > best[0]):
+                best = (v, e)
+        return {"id": best[1]["id"], "version": best[1]["version"], "file": best[1]["file"]} if best else None
+
     def ap_compat(self, mac, e):
         """Can firmware library entry e go onto AP mac over its link? (None, reason) or (True, None)."""
         link = self.links.get(mac)
@@ -1485,13 +1505,13 @@ class Coordinator:
     def ap_versions(self):
         return [l.fw for l in self._up_links()]
 
-    def tag_fw_update(self, t):
+    def tag_fw_update(self, t, repo_only=False):
         """The newest library file for this tag's build if it is newer than what the tag runs, with why it can't be
-        sent yet (None: it can)."""
+        sent yet (None: it can). repo_only: from release sources only (what the UI offers outside expert mode)."""
         i = t.get("info") or {}
         if t["state"] != "paired" or not i.get("build"):
             return None
-        e = self.tagfw.newest(i["build"], proto.fw_chip(i.get("ota_type")))
+        e = self.tagfw.newest(i["build"], proto.fw_chip(i.get("ota_type")), repo_only)
         if not e or (t.get("fw") is not None and e["version"] <= t["fw"]):
             return None
         return {"id": e["id"], "version": "%04X" % e["version"], "name": e["name"],
@@ -1546,6 +1566,35 @@ class Coordinator:
         if why and not force:
             raise ValueError(why)
         return self.set_firmware(mac, self.tagfw.read(fid), force)
+
+    def remove_all_firmware(self):
+        """Delete every downloaded and uploaded firmware file (AP and tag). Kept: local builds, and the tag files an OEPL1
+        migration in flight still needs. Returns (removed, kept)."""
+        with self.lock:
+            need = {oepl1.marker_build((r.get("migration") or {}).get("build") or "")
+                    for r in self.state.get("oepl1", {}).values()
+                    if (r.get("migration") or {}).get("state") in ("offered", "transferring")}
+        removed = kept = 0
+        for e in self.fwlib.list():
+            if e["source"] in ("download", "upload"):
+                try:
+                    os.remove(e["path"])
+                    removed += 1
+                except OSError:
+                    pass
+        self._aplib_cache = (None, [])
+        for e in self.tagfw.list():
+            if e.get("build") and e["build"] in need:
+                kept += 1
+                continue
+            try:
+                self.tagfw.remove(e["id"])
+                removed += 1
+            except (KeyError, OSError):
+                pass
+        self.event(None, "firmware library emptied: %d files removed%s" % (
+            removed, ", %d kept for OEPL1 migrations in flight" % kept if kept else ""), kind="system")
+        return removed, kept
 
     def tag_image_path(self, build):
         """The OEPL2 image for a build: the newest in the library, else a local build (oepl1.build_path), or None."""
@@ -1736,6 +1785,14 @@ class Coordinator:
                     raise ValueError("unknown or offline AP %r" % ap)
                 item = {"kind": "command", "name": "use_ap", "label": "move to AP %s" % self.ap_name(ap), "args": {"ap": ap},
                         "bytes": (bytes([proto.CMD_USE_AP]) + link.mac + bytes([self._ap_channel(ap)])).hex()}
+            elif cmd == "diag":
+                if not proto.supports(t, "diag"):
+                    raise ValueError("this tag has no diagnostics screen (identify feature bit 11)")
+                secs = int(args.get("seconds") or 0)
+                if not 0 <= secs <= 3600:
+                    raise ValueError("seconds: 0..3600")
+                item = {"kind": "command", "name": "diag", "label": "show diagnostics" + (" for %d s" % secs if secs else ""),
+                        "bytes": (bytes([proto.CMD_DIAG]) + (struct.pack("<H", secs) if secs else b"")).hex()}
             elif cmd == "boot_update":
                 bl = (t.get("info") or {}).get("bootloader") or {}
                 if not proto.supports(t, "boot_update"):

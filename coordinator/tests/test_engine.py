@@ -329,3 +329,33 @@ class TestBootUpdate(Base):
     def test_parse(self):
         i = proto.parse_ident(bytes([0x13, 4, 1, 2, 0, 1]))
         self.assertEqual(i["bootloader"], {"state": 1, "state_text": "update possible", "version": "0002", "last_result": "not needed"})
+
+
+class TestDiag(Base):
+    def test_gated_and_bytes(self):
+        t = self.c.tag(MAC)
+        with self.assertRaises(ValueError):
+            self.c.command(MAC, "diag")
+        t["info"]["features"] = ["diag"]
+        self.assertEqual(bytes.fromhex(self.c.command(MAC, "diag")["bytes"]), bytes([15]))
+        self.assertEqual(bytes.fromhex(self.c.command(MAC, "diag", {"seconds": 300})["bytes"]), bytes([15, 0x2C, 0x01]))
+
+
+class TestRemoveAllFirmware(Base):
+    def test_removes_library_files(self):
+        lib = os.path.join(self.c.fwlib.dir, "upload-x.bin")
+        with open(lib, "wb") as f:
+            f.write(b"not firmware")  # not a valid image: not listed, so not touched
+        removed, kept = self.c.remove_all_firmware()
+        self.assertEqual((removed, kept), (0, 0))
+        self.assertTrue(os.path.exists(lib))
+
+    def test_tag_files_and_migrations(self):
+        from test_oepl1 import oepl2_image
+        self.c.tagfw.add(oepl2_image(), "a.bin")
+        self.c.state.setdefault("oepl1", {})["0000027700112233"] = {
+            "mac": "0000027700112233", "migration": {"state": "offered", "build": "M2_ZBS_29_SSDVAR_BWR"}}
+        self.assertEqual(self.c.remove_all_firmware(), (0, 1))   # kept: a migration in flight needs it
+        self.c.state["oepl1"]["0000027700112233"]["migration"]["state"] = "cancelled"
+        self.assertEqual(self.c.remove_all_firmware(), (1, 0))
+        self.assertEqual(self.c.tagfw.list(), [])

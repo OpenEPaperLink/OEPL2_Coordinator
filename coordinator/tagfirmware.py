@@ -117,11 +117,13 @@ class Library:
         with open(self.get(fid)["path"], "rb") as f:
             return f.read()
 
-    def newest(self, build, chip=None):
-        """The newest valid file for a build (and chip), or None."""
+    def newest(self, build, chip=None, repo_only=False):
+        """The newest valid file for a build (and chip), or None. repo_only: only files from release sources."""
         best = None
         for e in self.list():
             if e.get("error") or e["build"] != build or (chip and e["chip"] != chip):
+                continue
+            if repo_only and e.get("source", "upload") in ("upload", None):
                 continue
             if not best or e["version"] > best["version"]:
                 best = e

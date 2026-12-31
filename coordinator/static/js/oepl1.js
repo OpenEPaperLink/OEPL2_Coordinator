@@ -22,7 +22,7 @@ export function bindBox(el, onChange) {
 }
 
 const STATE = { offered: "offered: waiting for its check-in", transferring: "receiving OEPL2", applying: "applying OEPL2, then it asks to join",
-  refused: "refused the image", cancelled: "cancelled" };
+  refused: "refused the image", cancelled: "cancelled", failed: "the update did not take", lost: "not heard since the update" };
 
 function rowHTML(r) {
   const m = r.migration;

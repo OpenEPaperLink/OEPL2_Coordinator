@@ -9,6 +9,17 @@ The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release
 - **Moving tags off a much weaker AP** (since 2.3.0) may happen again after the tag booted: its scan at boot can miss a
   busy AP. Also a tag command `use_ap {ap}` (API) to move a tag to a given AP without a scan.
 - Groundwork for the M3 setup wizard: the M3 tag types and a check of the MAC on a tag's label.
+- **Show diagnostics** (tags with feature bit 11): the tag shows its diagnostics screen for about a minute, then its
+  picture again. API: command `diag` with optional `seconds`.
+- **Firmware updates outside expert mode come from the release sources only:** the tag drawer and the AP cards offer
+  *Update to …* for a newer release file; manual updates (any file, uploads), the AP *Firmware…* dialog and the
+  firmware library are in expert mode.
+- **Remove all firmware** (Settings, Firmware sources): deletes every downloaded and uploaded file; the next check
+  downloads what the network needs again.
+- **OEPL1 migrations:** a tag whose address changes on OEPL2 (an 11.6" M3: another type suffix) and an AP that restarts
+  during a migration no longer leave the entry at "applying" for ever. An update that didn't take (the tag checked in
+  on OEPL1 again) shows as such and can be migrated again; one not heard for a day after its update shows as "not heard
+  since the update" and can be removed. OEPL1 tags not heard for a week leave the list.
 
 ## 2.3.0
 

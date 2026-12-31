@@ -19,12 +19,16 @@ import os
 import struct
 import time
 
+import m3types
 import proto
 
 M_OEPL1_CFG, M_OEPL1_OFFER, M_OEPL1_DATA = 0x31, 0x32, 0x33
 E_OEPL1, E_OEPL1_NEED, E_OEPL1_XFER = 0xAC, 0xB1, 0xB2
 AP_FW_BRIDGE = 0x0305  # AP firmware that can answer OEPL1 tags
 
+APPLY_GRACE_S = 120              # heard on OEPL1 this long after its transfer: the update did not take
+APPLY_LOST_S = 24 * 3600         # applying this long without a sign on OEPL1 or OEPL2: lost
+UNHEARD_DROP_S = 7 * 24 * 3600   # an OEPL1 tag not heard for a week leaves the list (unless a migration is in flight)
 TYPES = {0xE5: "check-in", 0xE3: "short check-in", 0xED: "ping"}
 HW = {0x00: '1.54" SSD', 0x01: '2.9" SSD', 0x02: '4.2" SSD', 0x03: '2.2" SSD', 0x04: '2.6" SSD', 0x11: '2.9" UC',
       0x12: '4.2" UC', 0x21: '2.9" freezer', 0x22: '2.7" UC', 0x25: '1.54" 200x200 BW', 0x27: '2.9" UC BW',
@@ -158,8 +162,11 @@ class Bridge:
             if m.get("state") in ("offered", "transferring"):
                 if self._blob(mac, m) is not None:
                     self._offer(mac, m, [link])
+                    self._expect(mac, m, [link])
                 else:
                     m.update(state="cancelled", error="its OEPL2 image is gone from the library: migrate again")
+            elif m.get("state") in ("applying", "lost"):
+                self._expect(mac, m, [link])
 
     # ---- AP events
     def on_event(self, link, et, p):
@@ -223,6 +230,13 @@ class Bridge:
             rec.update({"battery_mv": batt, "hw": hw, "hw_name": HW.get(hw, "%02x" % hw), "wake": wake, "caps": caps,
                         "fw": ver, "tag_channel": body[11]})
             m = rec.get("migration")
+            if m and (m.get("state") == "lost" or (m.get("state") == "applying" and wake != WAKE_FW_REFUSED and
+                                                    time.time() - m.get("transferred", 0) > APPLY_GRACE_S)):
+                m.update(state="failed", error="it came back on OEPL1 (fw %04x): the update did not take, for example "
+                                               "power lost while applying. Migrate again" % ver)
+                self._withdraw(mac)
+                self.c.event(mac, "OEPL1 tag %s is still on OEPL1 after its update: the migration failed" % mac,
+                             kind="oepl1", level="warn")
             if wake == WAKE_FW_REFUSED and m and m.get("state") in ("transferring", "applying"):
                 m.update(state="refused", error="the tag refused the image (board check): probably a board variant "
                                                 "without an OEPL2 build yet")
@@ -276,12 +290,33 @@ class Bridge:
                               "size": len(blob), "ver": md5[:8].hex(), "blocks": (len(blob) + 4095) // 4096,
                               "blocks_done": 0, "queued": time.time()}
         self._offer(mac, m)
-        # expect it on OEPL2 even with pairing closed: the APs let a tag they have an entry for ask to join
-        self.c._send_all(0x26, proto.mac_bytes(mac) + b"\x00")  # M_JOIN_SET mode 0 (wait)
+        self._expect(mac, m)
         self.c.event(mac, "OEPL1 tag %s: offering OEPL2 %s %s (%d bytes) at its next check-in" % (
             mac, build, m["fw"], len(blob)), kind="oepl1")
         self.c._save()
         return m
+
+    def expected_macs(self, mac, m):
+        """The MACs the tag may ask to join with on OEPL2: its own, and for an M3 the MACs of the type suffixes that share
+        its suffix's first byte (OEPL2 firmware can pick another suffix for the same size: 11.6" BA90 -> BA9B)."""
+        out = [mac]
+        if m.get("build") == "M3_UNIVERSAL" and len(mac) == 16:
+            uid = bytes.fromhex(mac[4:12])[::-1]
+            hi = int(mac[12:14], 16)
+            for _, sfxs in m3types.STYPES.values():
+                for sfx in sfxs:
+                    if sfx >> 8 == hi:
+                        cand = ("0000" + m3types.fw_mac(uid, sfx)).lower()
+                        if cand not in out:
+                            out.append(cand)
+        return out
+
+    def _expect(self, mac, m, links=None):
+        """Let the APs answer its OEPL2 JOIN_REQ even with pairing closed (they let a tag with an entry ask to join).
+        Sent again whenever an AP connects: an AP that restarted has forgotten it."""
+        for x in self.expected_macs(mac, m):
+            for l in links if links is not None else self.c._up_links():
+                l.send(0x26, proto.mac_bytes(x) + b"\x00")  # M_JOIN_SET mode 0 (wait)
 
     def _offer(self, mac, m, links=None):
         msg = proto.mac_bytes(mac) + struct.pack("<II", m["image_id"], m["size"]) + bytes.fromhex(m["ver"])
@@ -308,22 +343,50 @@ class Bridge:
             self.c.event(mac, "OEPL1 tag %s: migration cancelled" % mac, kind="oepl1")
         self.c._save()
 
+    def _match(self, mac):
+        """The OEPL1 entry of a tag that now speaks OEPL2: the same MAC, or the same id bytes (the first 6 bytes) with a
+        migration in flight: OEPL2 firmware can use another type suffix (the 11.6" M3: BA90 on OEPL1, BA9B on OEPL2)."""
+        recs = self.recs()
+        if mac in recs:
+            return mac
+        for k, r in recs.items():
+            if k[:12] == mac[:12] and (r.get("migration") or {}).get("state") in ("offered", "transferring", "applying", "lost"):
+                return k
+        return None
+
     def expecting(self, mac):
         """A JOIN_REQ from this MAC on OEPL2: one of our migrations? Then it is listed even with pairing closed."""
-        r = self.recs().get(mac)
+        r = self.recs().get(self._match(mac))
         m = (r or {}).get("migration")
-        return r if m and m.get("state") in ("offered", "transferring", "applying") else None
+        return r if m and m.get("state") in ("offered", "transferring", "applying", "lost") else None
 
     def joined(self, mac, paired=False):
         """The tag is on OEPL2 now (asked to join, or checked in with the key it kept): its OEPL1 entry goes."""
-        r = self.recs().pop(mac, None)
+        k = self._match(mac)
+        r = self.recs().pop(k, None) if k else None
         if r:
             m = r.get("migration") or {}
             self.blobs.pop(m.get("image_id"), None)
-            self.c.event(mac, "%s: now running OEPL2%s, %s" % (
+            self.c.event(mac, "%s: now running OEPL2%s%s, %s" % (
                 "migrated from OEPL1" if m else "back from OEPL1", " (%s)" % m["build"] if m else "",
+                " as %s (was %s)" % (mac, k) if k != mac else "",
                 "paired with the OEPL2 key it kept" if paired else "waiting to be paired"), kind="oepl1")
         return r
+
+    def _age(self):
+        """Migrations that never came back become 'lost'; OEPL1 tags not heard for a week leave the list."""
+        now, recs = time.time(), self.recs()
+        for k, r in list(recs.items()):
+            m = r.get("migration") or {}
+            if m.get("state") == "applying" and now - m.get("transferred", now) > APPLY_LOST_S and \
+                    r.get("last_seen", 0) < m.get("transferred", 0) + APPLY_GRACE_S:
+                m.update(state="lost", error="not heard since its update, on OEPL1 or OEPL2: its battery may have died "
+                                             "while it applied the update. Insert a fresh battery; if it doesn't come "
+                                             "back, it needs a flasher")
+                self.c.event(k, "OEPL1 tag %s: not heard for a day since its OEPL2 update" % k, kind="oepl1", level="warn")
+            elif m.get("state") not in ("offered", "transferring", "applying", "lost") and now - r.get("last_seen", now) > UNHEARD_DROP_S:
+                recs.pop(k)
+                self.blobs.pop(m.get("image_id"), None)
 
     def remove(self, mac=None):
         """Drop one OEPL1 tag from the list (mac) or every one (None); a tag being migrated stays. A tag heard again is
@@ -352,6 +415,7 @@ class Bridge:
     def view(self):
         if not self.enabled:
             return []
+        self._age()
         out = []
         for r in sorted(self.recs().values(), key=lambda r: -r.get("last_seen", 0)):
             d = dict(r)

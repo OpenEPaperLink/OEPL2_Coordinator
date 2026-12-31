@@ -175,3 +175,54 @@ class TestMarkerNames(unittest.TestCase):
         with self.assertRaises(ValueError):
             oepl1.migration_image(self.image("M2_ZBS_29_SSDVAR_BWR"), 0x00, b, chip)
         self.assertEqual(oepl1.marker_build("M2_ZBS_29_SSDVAR_BWR"), "M2_ZBS_29_SSDVAR_BWR")
+
+
+class TestUnhappy(TestBridge):
+    """Migrations that change the MAC, fail, or never come back."""
+
+    def start(self, mac=OLD, hw=0x01):
+        self.c.oepl1.set_enabled(True)
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(mac, hw=hw))
+        m = self.c.oepl1.migrate(mac)
+        self.c._on_event(self.l1, oepl1.E_OEPL1_XFER, proto.mac_bytes(mac) + bytes([1, 0, 0, 0]) + b"\0\0")
+        self.assertEqual(m["state"], "applying")
+        return m
+
+    def test_new_mac_suffix_joins(self):  # an M3 whose OEPL2 firmware uses another suffix (11.6": BA90 -> BA9B)
+        import m3types, time
+        self.c.oepl1.set_enabled(True)
+        old = ("0000" + m3types.fw_mac(bytes.fromhex("00000006"), 0xBA90)).lower()
+        m = {"state": "applying", "build": "M3_UNIVERSAL", "transferred": time.time(), "queued": time.time()}
+        self.c.state.setdefault("oepl1", {})[old] = {"mac": old, "hw": 0x37, "last_seen": time.time(), "migration": m}
+        new = [x for x in self.c.oepl1.expected_macs(old, m) if x != old][0]
+        self.assertEqual(new, ("0000" + m3types.fw_mac(bytes.fromhex("00000006"), 0xBA9B)).lower())
+        self.c.oepl1.on_ready(self.l1)  # an AP (re)connects: it is told to expect both MACs
+        sets = [proto.mac_str(p[:8]) for p in self.l1.of(aplink.M_JOIN_SET)]
+        self.assertIn(old, sets)
+        self.assertIn(new, sets)
+        self.c._on_event(self.l1, aplink.E_JOIN, ev_join(new))
+        self.assertEqual(self.c.tag(new)["state"], "pending")
+        self.assertNotIn(old, self.c.state["oepl1"])  # the OEPL1 entry went
+
+    def test_back_on_oepl1_is_failed(self):
+        m = self.start()
+        m["transferred"] -= 600  # ten minutes later it checks in on OEPL1 again
+        self.c._on_event(self.l1, oepl1.E_OEPL1, ev_oepl1(OLD, hw=0x01))
+        self.assertEqual(m["state"], "failed")
+        self.c.oepl1.remove(OLD)  # a failed one can be removed (or migrated again)
+        self.assertNotIn(OLD, self.c.state["oepl1"])
+
+    def test_never_back_is_lost(self):
+        m = self.start()
+        m["transferred"] -= 2 * 86400
+        self.c.state["oepl1"][OLD]["last_seen"] = m["transferred"]
+        self.c.oepl1.view()
+        self.assertEqual(m["state"], "lost")
+        self.c._on_event(self.l1, aplink.E_JOIN, ev_join(OLD))  # a fresh battery: it was fine after all
+        self.assertEqual(self.c.tag(OLD)["state"], "pending")
+
+    def test_ap_restart_expects_again(self):
+        self.start()
+        l2 = FakeLink("02aa00fffe000002", fw=0x0305)
+        self.c.oepl1.on_ready(l2)
+        self.assertIn(OLD, [proto.mac_str(p[:8]) for p in l2.of(aplink.M_JOIN_SET)])

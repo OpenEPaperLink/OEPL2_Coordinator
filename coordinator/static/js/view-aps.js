@@ -38,9 +38,10 @@ function apHTML(a) {
     ${!a.up && a.error && !a.paused ? `<div class="err">${esc(a.error)}</div>` : ""}
     <div class="row">
       ${ex || !a.rf_enabled ? `<label class="switch" title="Switch the AP's radio off: it stops answering tags at once, and they move to another AP.">
-        <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>` : ""}
-      <span class="spacer"></span>
-      <button class="btn small" data-act="firmware" ${a.up ? "" : "disabled"}>Firmware…</button>
+        <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>
+      <span class="spacer"></span>` : ""}
+      ${ex ? `<button class="btn small" data-act="firmware" ${a.up ? "" : "disabled"} title="Any firmware from the library, uploads too (expert)">Firmware…</button>`
+        : a.fw_update_repo && a.ota_capable ? `<button class="btn small primary" data-act="ap_update" data-file="${esc(a.fw_update_repo.id)}" ${a.up ? "" : "disabled"} title="${esc(a.fw_update_repo.file)}, from the release sources">Update to ${esc(a.fw_update_repo.version)}</button>` : ""}
       <button class="btn small" data-act="channels" ${a.up && a.scan_capable ? "" : `disabled title="${a.up ? "needs AP firmware 030D or later" : "the AP is offline"}"`}>Channels…</button>
       <button class="btn small" data-act="rename">Rename</button>
       <button class="btn small" data-act="move">Change path</button>
@@ -60,14 +61,14 @@ function legacyHTML(r) {
 export function mount(el, ctx) {
   el.innerHTML = `<div class="summary" id="sum"></div>
     <div class="toolbar"><button class="btn primary" id="addAp">${icon("plus")}Add access point</button>
-      <button class="btn" id="fwLib">Firmware library</button>
+      ${isExpert() ? `<button class="btn" id="fwLib">Firmware library</button>` : ""}
       <span class="small muted">Each AP gets its own channel. Tags pick the AP with the best signal both ways.</span></div>
     <div class="apgrid" id="apgrid"></div>
     <div class="panel" id="legacyPanel"><header><h3>Legacy OEPL1 tags heard</h3><span class="small muted">read-only: the APs listen to OEPL1 tags but never answer them</span></header>
       <div class="body flush" id="legacy"></div></div>`;
   bindSummary($("#sum", el), ctx.go);
   $("#addAp", el).addEventListener("click", addDialog);
-  $("#fwLib", el).addEventListener("click", libraryDialog);
+  $("#fwLib", el)?.addEventListener("click", libraryDialog);
   const grid = $("#apgrid", el);
   grid.addEventListener("click", e => onAct(e, ctx));
   grid.addEventListener("change", e => onAct(e, ctx));
@@ -84,6 +85,11 @@ async function onAct(e, ctx) {
   try {
     if (act === "clients") ctx.go("tags", { ap: mac, view: "list" });
     else if (act === "firmware") apFirmwareDialog(mac);
+    else if (act === "ap_update") {
+      const a = S.aps.get(mac), u = a && a.fw_update_repo;
+      if (!u || !await confirmDialog("Update " + a.name + " to " + u.version + "?", "The AP restarts into the new firmware and keeps it once the coordinator reaches it again; its tags miss a check-in at most.", "Update")) return;
+      try { await post(`/api/aps/${mac}/update`, { file: u.id }); toast(a.name + ": firmware update started."); } catch (e) { toast(e.message, "error"); }
+    }
     else if (act === "channels") openChannels(mac);
     else if (act === "txp") {
       await patch("/api/aps/" + mac, { tx_power: +a.value });
