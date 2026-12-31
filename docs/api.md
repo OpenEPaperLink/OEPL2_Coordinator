@@ -58,7 +58,7 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 | `GET /api/tags` | | `[Tag]` |
 | `GET /api/tags/{mac}` | | `Tag` |
 | `PATCH /api/tags/{mac}` | `{alias?, interval?, refresh?, clear_after?, clean_every_h?}` | interval 5..1800 s (`POST .../settings` is the same). Refresh (tags with identify TLV 0F): `refresh` the default choice `auto`/`best`/`fastest`/`preview`/`mode:<id>`, `clear_after` a lower burn-in limit (0 = the tag's own, ..255), `clean_every_h` a cleaning REDRAW when the last clearing refresh is older (0 = never) |
-| `POST /api/tags/{mac}/code` | `{code}` | pairing code shown on the tag, `xxxx-xxxx-xxxx-xxxx` (the 16th letter is a check letter) |
+| `POST /api/tags/{mac}/code` | `{code, model?, type_name?}` | pairing code shown on the tag, `xxxx-xxxx-xxxx-xxxx` (the 16th letter is a check letter). An M3 with `supports.label` and no label info: `model` (the label's model code, e.g. `EL075H3BRA`) and `type_name` (≤ 16 plain characters) are written to it once paired |
 | `POST /api/tags/{mac}/command` | `{cmd, ...}` | see commands; answers `{ok, item: {id, name, label}}` for queued ones |
 | `GET /api/tags/{mac}/queue` | | `[QueueItem]` |
 | `DELETE /api/tags/{mac}/queue/{id}` | | cancel an item (an active one may already have reached the tag) |
@@ -74,7 +74,9 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 | `POST /api/tags/{mac}/nfc/preview` | `{records}` | size check only: `{bytes, capacity, fits}`, or `{error}` while incomplete |
 | `GET /api/pairing` / `POST /api/pairing` | `{open: bool, seconds?}` | the pairing window (default 300 s, then it closes by itself) |
 
-**Commands** (`cmd`): `diag` + optional `seconds` (0-3600, default about a minute: the tag shows its diagnostics
+**Commands** (`cmd`): `label` + `model` + optional `type_name` (the label block of an M3 with `supports.label`,
+spec/14: write-once; `model` the code printed on the label, `type_name` ≤ 16 plain characters, both sent openly while the
+tag looks for a coordinator), `diag` + optional `seconds` (0-3600, default about a minute: the tag shows its diagnostics
 screen, then its picture again; tags with `supports.diag`, identify feature bit 11), `boot_update` (replace the
 bootloader: tags with `supports.boot_update` whose `info.bootloader.state` is 1), `use_ap` + `ap` (move the tag to that
 AP without a scan), `storage` (storage mode, tags with `supports.storage`: the tag confirms, forgets its key, blanks its
@@ -171,6 +173,34 @@ The head is `active`: the APs hold it and hand it to the tag at its next check-i
 confirms it (commands: the acknowledged sequence number; reboot/unpair/set_mac: once sent; images: the image on
 screen), and the next item becomes active. The queue is kept in `data/state.json`. A newer image replaces a queued
 one (in place).
+
+## M3 setup wizard (draft, OEPL2_Protocol spec/14)
+
+For a Solum M3 whose infopage was erased: its firmware starts in setup mode (MAC `00005354xxxxxxxx`) and asks to join
+with the JOIN_REQ flag SETUP. Such a tag never shows up as a normal new tag.
+
+| method | path | what |
+|---|---|---|
+| GET | `/api/setup` | `{armed, remaining, pairing_open, next_accept_in, heard: [{mac, rssi, ap, ago, count}], sessions: [Session]}` |
+| POST | `/api/setup/arm` | `{on}`: wait 10 minutes for one setup tag (opens the pairing window); `on: false` stops |
+| POST | `/api/setup/pick` | `{mac}`: accept this setup tag (setup code, key id 3, check-ins every 3 s); one per 5 minutes |
+| POST | `/api/setup/{mac}/label` | `{label, manual?}`: the 12 digits on the tag's label: checked, and the infopage templates of its type. A type nobody knows, a tag with a factory infopage (SETUP_REPORT), or `manual: true` goes to `describe` |
+| POST | `/api/setup/{mac}/stage` | `{template}`: stage that template with the label's id bytes; the tag draws its test card |
+| POST | `/api/setup/{mac}/commit` | the card was right: the tag writes the infopage, then reboots on it for a self-test |
+| POST | `/api/setup/{mac}/finish` | after the self-test: the tag leaves setup mode and starts with its real MAC, unpaired |
+| POST | `/api/setup/{mac}/abort` | leave setup mode without writing anything more |
+| POST | `/api/setup/{mac}/describe` | `{colours: BW/BWR/BWY/BWRY, width?, height?, mm_w?, mm_h?, buttons, led, model?, type_name?}`: what the user knows; the first try (driver, size) is drawn |
+| POST | `/api/setup/{mac}/feedback` | `{seen: nothing/garbage/stripes/half/card}`: what the try showed; the next try, or the ruler card after `card` |
+| POST | `/api/setup/{mac}/measure` | `{right, right_ticks, bottom, bottom_ticks, left, top, corner1: tl/tr/bl/br, mirrored}`: read off the ruler card |
+| POST | `/api/setup/{mac}/confirm` | `{good}`: the test card with the measured settings is right (then identify and a picture), or measure again |
+| POST | `/api/setup/{mac}/image` | `{corner: tl/tr/bl/br}`: where the coordinator's picture has its coloured block; then `confirm_card` and `commit` |
+
+Session: `{mac, state, phase, step, status: {op, step, state, err}, label, templates: [{index, name, stype, type}],
+template, infopage (hex, 128 bytes), error, started, last_heard, manual?: {desc, cfg, family, tries, resolutions,
+history, pattern}, stock?: {controller, colours, width, height, buttons, stype, label_used}}`. Phases: `joining`,
+`label`, `template`, `card`, `confirm_card`, `commit`, `selftest`, `confirm_selftest`, `leaving` / `aborting`; the
+manual flow `describe`, `attempt`, `feedback`, `measure`, `confirm_manual`, `identify`, `image`. A session not heard for 10 minutes is
+forgotten.
 
 ## Access points
 

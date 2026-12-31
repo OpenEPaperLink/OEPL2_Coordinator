@@ -10,6 +10,7 @@ nibble XOR of the whole label 0, and the 3 digits before the check digit are the
 doesn't end in 0 (B2DA, BA9B) can carry into the type digits: BA9B + C prints as BAA7.
 """
 import re
+import struct
 from functools import reduce
 
 # type byte (UICR 0x16) -> (name, [suffixes]); several suffixes: told apart by buttons, colour or button pins
@@ -57,6 +58,7 @@ DUMPS = [
     ('2.9 UC8151', "0B81080414090F04000D018001A800380007819D000042FFFFFFFFFFFFFFFFFF"),
     ('2.9 Lite (SSD) (no buttons)', "2636427E160314040015018001A800380007019C000042FFFFFFFFFFFFFFFFFF"),
     ('4.2 SSD', "F1D5B205150A040400120190012C01040007019C000046FFFFFFFFFFFFFFFFFF"),
+    ('4.2 EL042H3WRA BWR (controller 0x0A)', "F6839A031404050400 0A 01 90012C01 04 00 07 81 9D 0000 46 FFFFFFFFFFFFFFFFFF".replace(" ", "")),
     ('4.2 SSD Yellow', "79191C061601050400120290012C01040007819D000046FFFFFFFFFFFFFFFFFF"),
     ('7.4 UC8179', "CAFEBADE150B1204001001E0012003390003819D00004CFFFFFFFFFFFFFFFFFF"),
     ('9.7 SSD', "F322BC05150A0D04001901A002C0033807070180000064FFFFFFFFFFFFFFFFFF"),
@@ -129,3 +131,65 @@ def check_label(text):
     elif not fits:
         out["note"] = "valid, but type %s is not one the firmware knows: a new tag type?" % d[8:11]
     return out
+
+
+# ---- the label's model code (e.g. EL075H3BRA) -------------------------------------------------------------------
+# Our reading of Solum's scheme, from labels seen so far; the parts marked "guess" need more labels to confirm.
+FAMILIES = {"H3": "Newton M3"}
+HOUSINGS = {"W": "white", "B": "black"}   # guess: the 7.5" in black reads B, its FCC id (ELH75H3WRA) W
+INKS = {"R": "red", "Y": "yellow"}        # guess: a BW tag's letter is not known yet
+
+
+def decode_model(text):
+    """'EL075H3BRA' -> {model, size (inches), family, housing, ink, revision, guesses: [...]} or {error}."""
+    m = re.fullmatch(r"EL(\d{3})([A-Z]\d)([A-Z])([A-Z])([A-Z0-9]?)", re.sub(r"[\s-]", "", text or "").upper())
+    if not m:
+        return {"error": "a model code looks like EL075H3BRA (on the label, after MODEL:)"}
+    size, fam, housing, ink, rev = m.groups()
+    out = {"model": m.group(0), "size": int(size) / 10, "family": FAMILIES.get(fam, fam), "housing": HOUSINGS.get(housing),
+           "ink": INKS.get(ink), "revision": rev or None, "guesses": []}
+    if fam not in FAMILIES:
+        out["guesses"].append("family %s unknown" % fam)
+    if housing not in HOUSINGS:
+        out["guesses"].append("housing letter %s unknown" % housing)
+    if ink not in INKS:
+        out["guesses"].append("ink letter %s unknown" % ink)
+    out["text"] = "%g\" %s%s%s" % (out["size"], out["family"], ", %s housing" % out["housing"] if out["housing"] else "",
+                                   ", %s" % out["ink"] if out["ink"] else "")
+    return out
+
+
+# ---- the OEPL2 blocks in the infopage (OEPL2_Protocol spec/14) ------------------------------------------------
+DISPLAY_ADDR, LABEL_ADDR = 0x50, 0x60
+HW_M3_CUSTOM = 0xEF
+DRIVERS = {"auto": 0, "unissd": 1, "dualssd": 2, "uc8151": 3, "uc_var43": 4, "uc8159": 5, "uc8179": 6, "uc8159_var": 7,
+           "bwry": 8, "dualucbwry": 9}
+COLOURS = {"BW": 0, "BWR": 1, "BWY": 2, "BWRY": 3}
+
+
+def crc8(data):
+    c = 0
+    for x in data:
+        c ^= x
+        for _ in range(8):
+            c = ((c << 1) ^ 0x07) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+    return c
+
+
+def _block(kind, body):
+    return b"O" + kind + b"\x01" + bytes([crc8(body)]) + body
+
+
+def display_block(controller, driver, colours, xres, yres, hw_type=HW_M3_CUSTOM, direction_right=False, mirror_v=False,
+                  mirror_h=False, turns=0, xoff=0, yoff=0, mac_suffix=0xFFFF):
+    geom = int(direction_right) | int(mirror_v) << 1 | int(mirror_h) << 2 | (turns & 3) << 4
+    body = struct.pack("<BBHHBBBBH", controller, (DRIVERS.get(driver, driver) & 0x0F) | COLOURS.get(colours, colours) << 4,
+                       xres, yres, hw_type, geom, xoff & 0xFF, yoff & 0xFF, mac_suffix)
+    return _block(b"D", body)
+
+
+def label_block(model="", type_name=""):
+    def ascii_field(s, n):
+        b = (s or "").encode("ascii", "replace")[:n]
+        return b + b"\x00" * (n - len(b))
+    return _block(b"L", ascii_field(model, 10) + ascii_field(type_name, 16) + b"\xff\xff")

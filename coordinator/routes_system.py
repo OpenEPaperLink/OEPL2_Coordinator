@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
 """State, version, activity, settings, and the server-sent event stream (docs/api.md "Events")."""
 import asyncio
+import time
 import json
 import logging
 
@@ -126,12 +127,17 @@ def setup(app, ctx):
             if req.query.get("snapshot", "1") != "0":
                 s = await blocking(c.snapshot, 200)
                 await resp.write(("event: snapshot\ndata: %s\n\n" % _dump(s)).encode())
+            checked = time.monotonic()
             while True:
                 try:
                     item = await asyncio.wait_for(sub.q.get(), KEEPALIVE)
                 except asyncio.TimeoutError:
+                    item = None
+                if time.monotonic() - checked >= KEEPALIVE or item is None:  # (a busy stream is never idle)
                     if identify(a, req)[0] is None:  # logged out / key revoked meanwhile
                         break
+                    checked = time.monotonic()
+                if item is None:
                     await resp.write(b": keepalive\n\n")
                     continue
                 seq, kind, data = item

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
 // Tags: cards or a compact list, search, filters (status, AP), the pairing window switch, drag-and-drop upload.
+import { openSetup } from "./m3setup.js";
 import { post } from "./api.js";
 import { S } from "./store.js";
 import { $, agoSpan, badge, battery, tagBadge, esc, fromHTML, icon, isExpert, keyed, setHTML, showCodeState, sigBars, tagName, tickAgo, toast } from "./util.js";
@@ -225,6 +226,7 @@ export function mount(el, ctx) {
       <span class="spacer"></span>
       <div class="pairbox" id="pairbox"></div>
       ${oepl1.boxHTML()}
+      <button class="btn small" id="setupBtn" title="Set up a Solum M3 whose infopage was erased (it has no working screen and no pairing code)">Set up an M3…</button>
       <button class="btn small" id="actToggle">${icon("act")}Activity</button>
     </div>
     <div id="hint"></div>
@@ -262,6 +264,7 @@ export function mount(el, ctx) {
   oepl1.bindBox($("#oepl1box", el), () => update(ctx, "oepl1"));
   oepl1.bindPanel($("#oepl1Panel", el));
   $("#colBtn", el).addEventListener("click", () => openColumns(ctx));
+  $("#setupBtn", el).addEventListener("click", () => openSetup());
   const main = $("#tagsMain", el);
   bindResize(main);
   main.addEventListener("click", e => onClick(e, ctx));

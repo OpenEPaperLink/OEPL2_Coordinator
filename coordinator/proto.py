@@ -21,6 +21,13 @@ JOIN_REQ, JOIN_WAIT, DISCOVER, PART_AUTH = 0x01, 0x02, 0x03, 0x05
 AP_HERE = 0x42
 JOIN_ACCEPT, CHECKIN, REPLY, BLOCK_REQ, PART = 0x41, 0x51, 0x52, 0x53, 0x54
 KEYID_PAIR, KEYID_TAG = 1, 2
+KEYID_SETUP = 3  # JOIN_ACCEPT of a tag in setup mode, under KDF(SETUP_CODE, mac) (spec/14, draft)
+SETUP_CODE = "setupsetupsetup"  # public on purpose: the user-armed window protects the network
+SETUP_MAC_PREFIX = "00005354"   # a tag in setup mode: this, then 4 random bytes
+JOIN_FLAG_SETUP = 0x02          # JOIN_REQ flags bit 1
+CMD_SETUP = 16                  # op step args (m3setup.py)
+CMD_LABEL = 17                  # op step args: the infopage's label block (feature bit 12)
+JOIN_FLAG_MODEL = 0x04          # JOIN_REQ flags bit 2: the 10-byte model code from the label follows
 CMD_NONE, CMD_IMAGE, CMD_UNPAIR, CMD_REBOOT, CMD_CHANNEL, CMD_USE_AP, CMD_IDENTIFY, CMD_SCAN = 0, 1, 2, 3, 4, 5, 6, 7
 CMD_SET_MAC, CMD_RF_WAKE, CMD_REDRAW = 8, 9, 10  # OEPL2_Protocol spec/06-commands.md
 CMD_DIAG = 15  # identify feature bit 11: show the diagnostics screen [seconds(2)]
@@ -209,8 +216,11 @@ class Frame:
 def parse_join_req(payload):
     proto, hw, fw, w, h, colors, flags = struct.unpack("<BBHHHBB", payload[:10])
     rejects = payload[10] if len(payload) >= 11 else None  # fw >= 0005: accepts that failed verification
+    model = None
+    if flags & JOIN_FLAG_MODEL and len(payload) >= 21:  # the label's model code (APs from 0310 pass it on)
+        model = bytes(payload[11:21]).rstrip(b"\x00\xff").decode("ascii", "replace") or None
     return {"proto": proto, "hw": hw, "fw": fw, "width": w, "height": h, "colors": colors, "flags": flags,
-            "rejects": rejects}
+            "rejects": rejects, "model": model}
 
 
 
@@ -237,13 +247,14 @@ def flag_names(flags):
 CI_BATTERY, CI_SIGNAL, CI_IMAGE, CI_FW, CI_ACK = 0x10, 0x11, 0x12, 0x13, 0x14
 CI_POWER = 0x08  # loaded_mV(2) state: sent with TLV 10 by tags with feature bit 8
 CI_REFRESH = 0x09  # mode(1) time(2, 0.1 s) sinceClear(1): the refresh that really ran (tags with identify TLV 0F)
+CI_SETUP = 0x0B    # op step state progress err: a setup step (m3setup.py)
 CI_LED = 0x0A      # state(1): the LED pattern's state (led.STATES), sent when it changed (tags with identify TLV 11)
 # CHECKIN TLV 08 state
 POWER_NORMAL, POWER_NO_OTA, POWER_EMPTY = 0, 1, 2
 POWER_STATES = {POWER_NORMAL: "normal", POWER_NO_OTA: "too low for firmware updates",
                 POWER_EMPTY: "battery empty, the tag switched itself off"}
 CI_TLV_NAMES = {1: "display fault", 2: "interval", 3: "battery probe", 4: "capabilities", 5: "wake/reset reason",
-                6: "image on screen", 7: "NFC result", CI_POWER: "battery under load", CI_REFRESH: "refresh", CI_LED: "LED state",
+                6: "image on screen", 7: "NFC result", CI_POWER: "battery under load", CI_REFRESH: "refresh", CI_LED: "LED state", CI_SETUP: "setup step",
                 CI_BATTERY: "battery/temperature", CI_SIGNAL: "signal",
                 CI_IMAGE: "image id", CI_FW: "firmware", CI_ACK: "command done"}
 
@@ -277,6 +288,8 @@ def parse_checkin(body, prev=None):
            "loaded_mv": None, "power_state": None,
            "refresh": refresh.parse_done(tlv[CI_REFRESH]) if CI_REFRESH in tlv else None,
            "led_state": tlv[CI_LED][0] if tlv.get(CI_LED) else None,
+           "setup": ({"op": tlv[CI_SETUP][0], "step": tlv[CI_SETUP][1], "state": tlv[CI_SETUP][2],
+                      "progress": tlv[CI_SETUP][3], "err": tlv[CI_SETUP][4]} if len(tlv.get(CI_SETUP, b"")) >= 5 else None),
            "wake_reason": None, "reset_reason": None, "wake_button": None, "render_done": None, "nfc_result": None,
            "carried": [CI_TLV_NAMES.get(k, "tlv %02x" % k) for k in tlv]}
     if len(tlv.get(5, b"")) >= 2:
@@ -303,14 +316,14 @@ def cap_names(caps):
 
 IDENT_TYPES = {1: "hw_type", 2: "fw", 3: "size", 4: "layout", 5: "colors", 6: "formats", 7: "transfer", 8: "ota_type",
                9: "ota_url", 10: "features", 11: "build", 12: "eeprom", 13: "nfc", 14: "g5_max_flips",
-               15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader"}
+               15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader", 20: "setup_report", 21: "model"}
 BOOT_STATES = {0: "current", 1: "update possible", 2: "unknown bootloader"}
 BOOT_RESULTS = {0: "done", 1: "not needed", 2: "battery too low", 3: "flash protected", 4: "verify failed"}
 # ZBS243 firmware before TLV 0E (<= 001C) decodes G5 into 164-entry flip arrays without bounds checks
 G5_MAX_FLIPS_ZBS_OLD = 156
 FORMAT_BITS = {0: "raw1bpp", 1: "raw2bpp", 2: "g5", 3: "zlib"}
 FEATURE_BITS = {0: "button", 1: "nfc", 2: "led", 3: "rfwake", 4: "temperature", 5: "battery", 6: "redraw",
-                7: "nfc_write", 8: "measure", 9: "storage", 10: "boot_update", 11: "diag"}
+                7: "nfc_write", 8: "measure", 9: "storage", 10: "boot_update", 11: "diag", 12: "label"}
 # ZBS243 firmware that predates a feature bit: the version that brought the feature
 FEATURE_SINCE_ZBS = {"redraw": 0x0017, "nfc_write": 0x0012}
 
@@ -372,6 +385,19 @@ def parse_ident(blob):
         elif t == 19 and len(v) >= 3:  # bootloader: state version(2) [lastResult] (spec/06 "Bootloader update")
             out["bootloader"] = {"state": v[0], "state_text": BOOT_STATES.get(v[0], "?"), "version": "%04x" % struct.unpack("<H", v[1:3])[0],
                                  "last_result": BOOT_RESULTS.get(v[3], "0x%02x" % v[3]) if len(v) >= 4 else None}
+        elif t == 20:  # SETUP_REPORT (spec/14): sub-TLVs; 01 STOCK the real infopage 0x00-0x1F, 02 USED pieces
+            rep, i = {}, 0
+            while i + 2 <= len(v) and i + 2 + v[i + 1] <= len(v):
+                st, sv = v[i], bytes(v[i + 2:i + 2 + v[i + 1]])
+                if st == 1 and len(sv) == 32:
+                    rep["stock"] = sv.hex()
+                elif st == 2 and sv:
+                    rep["used"] = sv[0]
+                i += 2 + v[i + 1]
+            out["setup_report"] = rep
+        elif t == 21:  # MODEL: the label's model code, 0, a short type name (spec/14)
+            m, _, n = bytes(v).partition(b"\x00")
+            out["model"] = {"model": m.decode("ascii", "replace"), "type_name": n.decode("ascii", "replace")}
         elif t == 16 and len(v) >= 2:  # the buttons the tag has: bit i = button i + 1
             m = struct.unpack("<H", v[:2])[0]
             out["buttons"] = [i + 1 for i in range(MAX_BUTTONS) if m & (1 << i)]

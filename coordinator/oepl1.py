@@ -349,8 +349,10 @@ class Bridge:
         recs = self.recs()
         if mac in recs:
             return mac
-        for k, r in recs.items():
-            if k[:12] == mac[:12] and (r.get("migration") or {}).get("state") in ("offered", "transferring", "applying", "lost"):
+        for k, r in recs.items():  # only the MACs it may take (an M3's other suffixes), not every MAC of its batch
+            m = r.get("migration") or {}
+            if k[:12] == mac[:12] and m.get("state") in ("offered", "transferring", "applying", "lost") \
+                    and mac in self.expected_macs(k, m):
                 return k
         return None
 

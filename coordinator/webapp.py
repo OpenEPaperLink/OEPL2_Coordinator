@@ -99,6 +99,7 @@ def make_app(coord, auth, bus=None):
     import routes_aps
     import routes_auth
     import routes_oepl1
+    import routes_setup
     import routes_system
     import routes_tags
     ctx = Ctx(coord, auth, bus or coord.bus)
@@ -110,6 +111,6 @@ def make_app(coord, auth, bus=None):
 
     app.router.add_get("/", index)
     app.router.add_static("/static/", STATIC, follow_symlinks=False)
-    for m in (routes_auth, routes_tags, routes_aps, routes_system, routes_oepl1):
+    for m in (routes_auth, routes_tags, routes_aps, routes_system, routes_oepl1, routes_setup):
         m.setup(app, ctx)
     return app

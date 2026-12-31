@@ -5,7 +5,7 @@ import { api, del, patch, post } from "./api.js";
 import { chooseDialog, confirmDialog, formDialog, modal } from "./dialogs.js";
 import { S, changed } from "./store.js";
 import { $, agoSpan, badge, battery, tagBadge, esc, fromHTML, hex4, icon, isExpert, kv, modeLabel, refreshChoices, setExpert, setHTML, showCodeState, sigBars, tagName, toast, when } from "./util.js";
-import { pairTag } from "./pairing.js";
+import { decodeModel, pairTag } from "./pairing.js";
 import { openUpload } from "./upload.js";
 import { openNfc } from "./nfc.js";
 import { ledText, openLed } from "./ledpattern.js";
@@ -93,6 +93,7 @@ export function updateDrawer() {
     <button class="btn" data-act="set_mac" ${t.caps == null ? 'disabled title="needs tag firmware 0010 or later"' : ""}>Change MAC…</button>
     ${rf.supported ? `<label class="switch" title="Wake on radio activity while sleeping. Costs some battery."><input type="checkbox" data-act-change="rf_wake" ${rf.enabled ? "checked" : ""}><span class="track"></span><span class="small">RF wake</span></label>` : ""}` : ""}
     ${(t.supports || {}).boot_update && ((t.info || {}).bootloader || {}).state === 1 ? `<button class="btn danger" data-act="boot_update" title="Replace the tag's bootloader with the newer one its firmware carries">Update bootloader…</button>` : ""}
+    ${(t.supports || {}).label && !(t.model || {}).type_name && !((t.model || {}).model && (t.model || {}).text) ? `<button class="btn" data-act="label" title="Store the model code from the tag's label on the tag itself (write-once)">Add label info…</button>` : ""}
     ${(t.supports || {}).diag ? `<button class="btn" data-act="diag" title="The tag shows its diagnostics screen for about a minute, then its picture again">Show diagnostics</button>` : ""}
     ${(t.supports || {}).storage ? `<button class="btn" data-act="storage" title="Prepare the tag to be stored without a battery: blank screen, forgets its pairing, sleeps">Storage mode…</button>` : ""}
     <button class="btn danger" data-act="unpair">Unpair</button>
@@ -123,6 +124,7 @@ export function updateDrawer() {
       <button class="btn small danger" data-act="forget_now">Forget now</button></dd>` : ""}
     ${t.mac_change ? `<dt>MAC change</dt><dd>to ${esc(t.mac_change.to)}: ${t.mac_change.sent ? "sent, waiting for the tag to check in with it" : "queued"}</dd>` : ""}
     <dt>type</dt><dd>${esc(t.type)} · ${esc(t.board)} (hw ${t.hw ?? "?"})</dd>
+    ${t.model ? `<dt>label</dt><dd><span class="mono">${esc(t.model.model || "")}</span>${t.model.text ? " · " + esc(t.model.text) : ""}${t.model.type_name ? " · " + esc(t.model.type_name) : ""}</dd>` : ""}
     <dt>firmware</dt><dd>${hex4(t.fw)}${t.pending_firmware ? ` → ${hex4(t.pending_firmware.version)} queued` : t.fw_update ? ` · <b>${esc(t.fw_update.version)} available</b>${t.fw_update.blocked ? ` <span class="muted">(${esc(t.fw_update.blocked)})</span>` : ""}` : ""}</dd>
     <dt>state</dt><dd>${esc(t.state)} / ${esc(t.status)}${t.epd_state ? " · display " + esc(t.epd_state) : ""}</dd>
     <dt>battery</dt><dd>${battery(t.battery)}${t.battery_mv ? ` (${t.battery_mv} mV ${t.battery_loaded_mv != null ? "at rest, " + t.battery_loaded_mv + " mV with the radio on" : "reported, " + esc(t.battery.kind)})` : ""}${t.battery_at ? ` · measured ${agoSpan(t.battery_at)}` : ""}${t.power_state && t.power_state.code ? `<div class="small" style="color:var(--poor)">${esc(t.power_state.text)}</div>` : ""}</dd>
@@ -272,6 +274,20 @@ async function onClick(e) {
     if (v) toast("MAC change queued.");
   } else if (act === "diag") {
     runCommand(m, "diag", {});
+  } else if (act === "label") {
+    const v = await formDialog("Label info for " + tagName(S.tags.get(m)), [
+      { name: "model", label: "Model on the label (after MODEL:)", placeholder: "EL075H3BRA", mono: true,
+        hint: "The tag keeps it in its infopage: written once, it can't be changed without a programmer." },
+      { name: "type_name", label: "Type name (optional, at most 16 characters)", placeholder: "M3 7.5 black",
+        hint: "Sent openly while the tag looks for a coordinator, like the model code: no personal names." },
+    ], "Write to the tag", async val => {
+      const d = decodeModel(val.model);
+      if (!d) throw new Error("A model code looks like EL075H3BRA.");
+      if (!(await confirmDialog("Write this to the tag?", `${val.model.toUpperCase()}: ${d}${val.type_name ? ", “" + val.type_name + "”" : ""}. This can only be written once.`, "Write", true))) return false;
+      await post(`/api/tags/${m}/command`, { cmd: "label", model: val.model, type_name: val.type_name });
+      return true;
+    });
+    if (v) toast("Label info queued: the tag writes it at its next check-in.");
   } else if (act === "redraw") {
     const v = await chooseDialog("Redraw " + tagName(S.tags.get(m)) + "?", "The tag draws its stored image again at its next check-in. " +
       "“With both icons” adds the no-signal and low-battery icons, to check where they go; “As normal” draws it as it should look.",

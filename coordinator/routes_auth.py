@@ -27,7 +27,9 @@ def setup(app, ctx):
         if not a.needs_setup():
             return err("there are users already: log in", 403)
         try:
-            name = await blocking(a.add_user, b.get("user"), b.get("password"), "setup")
+            name = await blocking(a.add_user, b.get("user"), b.get("password"), "setup", True)
+        except PermissionError as e:
+            return err(str(e), 403)
         except ValueError as e:
             return err(str(e))
         token = await blocking(a.create_session, name)

@@ -154,11 +154,14 @@ class Auth:
                             "keys": sum(1 for k in self.data["keys"].values() if k["user"] == name)})
             return out
 
-    def add_user(self, name, password, by=None):
+    def add_user(self, name, password, by=None, first_only=False):
+        """first_only: only while there are no users (checked under the lock: two first-run setups can't both win)."""
         name = validate_name(name)
         validate_password(password)
         with self.lock:
             self._fresh()
+            if first_only and self.data["users"]:
+                raise PermissionError("there are users already: log in")
             if name.lower() in (n.lower() for n in self.data["users"]):
                 raise ValueError("user %s already exists" % name)
             now = self.clock()

@@ -85,7 +85,7 @@ def setup(app, ctx):
         t = tag_or_404(req)
         b = await body_json(req)
         try:
-            await blocking(c.enter_code, t["mac"], b.get("code", ""))
+            await blocking(c.enter_code, t["mac"], b.get("code", ""), b.get("model") or None, b.get("type_name") or None)
         except (ValueError, KeyError) as e:
             return err(str(e))
         return ok()
@@ -95,6 +95,11 @@ def setup(app, ctx):
         t = tag_or_404(req)
         b = await body_json(req)
         cmd = b.get("cmd")
+        if cmd == "label":
+            try:
+                return ok(label=await blocking(c.set_label, t["mac"], str(b.get("model") or ""), str(b.get("type_name") or "")))
+            except ValueError as e:
+                return err(str(e))
         if cmd not in ("unpair", "reboot", "forget", "cancel_image", "identify", "scan", "set_mac", "rf_wake", "redraw", "measure", "clean", "led", "storage", "boot_update", "use_ap", "diag"):
             return err("unknown command")
         try:

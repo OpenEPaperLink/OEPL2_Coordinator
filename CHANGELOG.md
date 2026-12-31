@@ -2,6 +2,35 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.4.0
+
+- **M3 setup wizard** (Tags, *Set up an M3…*; nRF52811 firmware 0240 and later): a Solum M3 whose factory data
+  (infopage) was erased, or of a type the firmware doesn't know, starts in setup mode and pairs with the wizard.
+  - A known type: from the MAC on its label, the wizard offers the infopage templates of that type; the tag draws a
+    test card with the one you pick, writes it once you confirm, restarts on it and draws the card again.
+  - A type nobody knows (or *My tag's type isn't listed*): you give the colours and the resolution or the visible size
+    in mm. The wizard tries the firmware's display drivers and sizes, and asks what the tag shows each time (nothing,
+    noise, stripes, half the screen, the card). Then a ruler card for the size and offsets, a check of the
+    orientation, and a check with a picture from the coordinator. It writes a *display block* the firmware reads in
+    place of the factory fields, so the tag works with any coordinator.
+  - A tag that still has its factory infopage keeps it: the wizard fills in its resolution, colours and buttons, tries
+    its controller's driver first, adds only its own blocks, and refuses a label MAC that isn't this tag's.
+  - At most one setup tag every 5 minutes, only while the wizard waits for one. API: `/api/setup/...` (docs/api.md).
+- **Label info:** the model code printed on an M3's label (e.g. `EL075H3BRA`, decoded into size, housing and
+  colours) and a short type name, kept on the tag itself (write-once). Enter it while pairing, or later with *Add
+  label info…* in the tag drawer. A tag that has it reports it, also in its JOIN_REQ through AP 0310 and later.
+- A tag that hasn't identified yet is named from its JOIN_REQ: every OEPL hw type, with its size and colours.
+- Fixed (code review):
+  - an AP that (re)connected while a pairing code waited for its tag never got the accept, so the pairing timed out
+    (an older mistake of ours);
+  - one error in the 5-second housekeeping stopped it for good; an `aps.json` entry that can't be used is now skipped
+    with one message;
+  - an open event stream kept running after a logout or a revoked API key while events kept coming;
+  - *Unpair, then forget* could forget a tag before it had the unpair during quiet hours;
+  - G5 images for a buffer width that isn't a multiple of 8; an OEPL1 migration cancelled by another tag of the same
+    batch; a refresh choice that wasn't checked before the tag reported its modes; preview and upload for a tag
+    without a layout TLV; two first-run setups could both create a user.
+
 ## 2.3.1
 
 - **Update bootloader** (tags with feature bit 10 that report an update possible, nRF52811 022F and later): a button

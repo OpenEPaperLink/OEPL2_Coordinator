@@ -181,8 +181,8 @@ def describe_target(target):
     """Human form for the UI: the device path, or socket://host:port."""
     try:
         kind, v = parse_target(target)
-    except ValueError:
-        return target
+    except ValueError:  # (a dict either way: the callers read "path")
+        return {"kind": "unknown", "path": target}
     return {"kind": kind, "path": v if kind == "serial" else "socket://%s:%d" % v}
 
 

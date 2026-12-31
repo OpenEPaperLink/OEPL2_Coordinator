@@ -221,7 +221,7 @@ def test_card(hw, text="OEPL2", palette=None):
 
 def max_line_flips(buf, bufw):
     """Most colour changes in one line of a buffer of bufw-pixel lines (MSB first, starting from white)."""
-    bpl = bufw // 8
+    bpl = (bufw + 7) // 8  # rows are padded to whole bytes (to_buffer, g5.encode)
     most = 0
     for o in range(0, len(buf) - bpl + 1, bpl):
         v = int.from_bytes(buf[o:o + bpl], "big")
@@ -235,7 +235,7 @@ def payload(buf, hw, allow_g5=True, zlib_wbits=None, g5_max_flips=None):
     zlib: rawLen(4 LE), then an RFC 1950 stream of the buffer with a window of at most 2^zlib_wbits bytes."""
     w, h, rot = dims(hw)
     bufw = buf_size(w, h, rot)[0]
-    lines = len(buf) * 8 // bufw
+    lines = len(buf) // ((bufw + 7) // 8)  # rows padded to whole bytes
     best = (buf, DATATYPE_RAW_2BPP)
     allow_g5 = allow_g5 and g5 is not None
     if allow_g5 and g5_max_flips is not None and max_line_flips(buf, bufw) > g5_max_flips:

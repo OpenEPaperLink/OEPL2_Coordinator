@@ -127,21 +127,60 @@ def status(t, effective_interval, progress=None, now=None):
     return "online"
 
 
+# OEPL hardware types (the JOIN_REQ hwType; OEPL's oepl-definitions.h), for a tag that hasn't identified yet
+OEPL_TYPES = {
+    0x05: "M2 7.4\" BWR", 0x06: "Opticon 2.2\" BWRY", 0x07: "Opticon 2.9\" BWRY", 0x08: "Opticon 4.2\" BWR",
+    0x09: "Opticon 7.5\" BWR", 0x11: "M2 2.9\" BWR (UC8151)", 0x12: "M2 4.2\" BWR (UC)", 0x20: "M2 1.6\" BWR",
+    0x21: "M2 2.9\" BW low temperature", 0x23: "M2 2.9\" BWR", 0x24: "M2 4.2\" BWR", 0x25: "M2 1.6\" BW",
+    0x26: "M2 7.5\" BW", 0x27: "M2 2.9\" BW",
+    0x28: "M3 1.6\" BWRY", 0x29: "M3 2.4\" BWRY", 0x2A: "M3 3.0\" BWRY", 0x2B: "M3 2.9\" BWRY", 0x2C: "M3 4.3\" BWRY",
+    0x2D: "M3 12.2\" BWR", 0x2E: "M3 9.7\" BWR", 0x2F: "M3 4.3\" BWR", 0x30: "M3 1.6\" BWR", 0x31: "M3 2.2\" BWR",
+    0x32: "M3 2.6\" BWR", 0x33: "M3 2.9\" BWR", 0x34: "M3 4.2\" BWR", 0x35: "M3 6.0\" BWR", 0x36: "M3 7.5\" BWR",
+    0x37: "M3 11.6\" BWR", 0x38: "M3 1.6\" BWY", 0x39: "M3 2.2\" BWY", 0x3A: "M3 2.6\" BWY", 0x3B: "M3 2.9\" BWY",
+    0x3C: "M3 4.2\" BWY", 0x3D: "M3 6.0\" BWY", 0x3E: "M3 7.5\" BWY", 0x3F: "M3 11.6\" BWY", 0x40: "M3 2.9\" BW",
+    0x41: "M3 5.85\" BWR", 0x42: "M3 5.85\" BW", 0x43: "M3 1.3\" peghook BWR", 0x44: "M3 5.85\" BW Lite", 0x94: "M3 5.85\" BWRY",
+}
+
+
+def model_view(t):
+    """The model code and type name the tag keeps (identify TLV 15), or the model code its JOIN_REQ carried."""
+    import m3types
+    m = (t.get("info") or {}).get("model") or {}
+    code = m.get("model") or (t.get("join_info") or {}).get("model")
+    if not code and not m.get("type_name"):
+        return None
+    d = m3types.decode_model(code) if code else {}
+    return {"model": code, "type_name": m.get("type_name") or None, "text": d.get("text"), "guesses": d.get("guesses")}
+
+
 def board_name(t):
+    """The build a tag identified with; before that, what its JOIN_REQ hwType says."""
     i = t.get("info") or {}
     if i.get("build"):
         return i["build"]
-    return proto.HW_TYPES.get(t.get("hw"), ("unknown",))[0]
+    mv = model_view(t)
+    if mv and (mv.get("type_name") or mv.get("text")):
+        return mv.get("type_name") or mv["text"]
+    hw = t.get("hw")
+    if hw in proto.HW_TYPES:
+        return proto.HW_TYPES[hw][0]
+    if hw in OEPL_TYPES:
+        return OEPL_TYPES[hw]
+    return "type %02x" % hw if hw is not None else "unknown"
 
 
 def type_name(t):
     """'2.9" 296×128 BWR' style description of the tag type."""
     i = t.get("info") or {}
-    w, h = i.get("width"), i.get("height")
+    j = t.get("join_info") or {}  # what the JOIN_REQ said, until the tag identifies
+    w, h = i.get("width") or j.get("width"), i.get("height") or j.get("height")
     hw = proto.HW_TYPES.get(t.get("hw"))
     if not w and hw:
         w, h = hw[1], hw[2]
     colors = i.get("colors") or ([(255, 255, 255), (0, 0, 0), (255, 0, 0)] if hw else [])
+    if not colors and j.get("colors"):
+        n = j["colors"]
+        return ("%d×%d" % (w, h) if w else "?") + (" BW" if n == 2 else " BWRY" if n == 4 else " BW+1" if n == 3 else "")
     names = {(255, 0, 0): "R", (255, 255, 0): "Y"}
     accents = [tuple(c) for c in colors if tuple(c) not in ((255, 255, 255), (0, 0, 0))]
     pal = ("BW" + "".join(names.get(c, "+") for c in accents)) if colors else ""

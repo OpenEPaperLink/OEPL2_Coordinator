@@ -24,6 +24,7 @@ import ndef
 import oepl1
 import proto
 import led
+import m3setup
 import refresh
 import tagfirmware
 import tagmodel
@@ -86,6 +87,7 @@ class Coordinator:
         self.net_id = bytes.fromhex(self.state["net_id"])
         self.links = {}       # ap mac hex (display order) -> APLink
         self.ap_cfg = {}
+        self._bad_aps = {}  # mac -> the target of an aps.json entry that couldn't be used (said once)
         self.accepts = {}     # tag mac -> {"kp", "kt", "until", "joins"}
         self.progress = {}    # tag mac -> {"image_id", "blocks", "done", "started", "seen", ...}
         self.pairing = PairingWindow()
@@ -104,6 +106,7 @@ class Coordinator:
         self.scan_round_s = 60       # between a new AP's measurement rounds
         self._started = time.time()
         self.oepl1 = oepl1.Bridge(self)
+        self.setup = m3setup.SetupWizard(self)
         if not self.state.get("oepl1_enabled"):
             self.state["oepl1"] = {}  # hidden: nothing kept
         self.usb_busy = {}    # port -> {"state", "percent", "line", "error", "chip", "mac"}: flashing over USB
@@ -184,9 +187,18 @@ class Coordinator:
             if link:
                 link.paused = bool(cfg.get("paused"))
                 continue
-            link = aplink.APLink(cfg["target"], bytes.fromhex(cfg["psk"]), self.net_id, self._session_alloc,
-                                 self._on_ready, self._on_event, self._on_down, channel=self._ap_channel(mac),
-                                 txpower=int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT)))
+            try:  # an entry that can't work (a bad path or key) is skipped, said once, and not tried every 5 s
+                aplink.parse_target(cfg["target"])
+                link = aplink.APLink(cfg["target"], bytes.fromhex(cfg["psk"]), self.net_id, self._session_alloc,
+                                     self._on_ready, self._on_event, self._on_down, channel=self._ap_channel(mac),
+                                     txpower=int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT)))
+            except (KeyError, ValueError, TypeError) as e:
+                if self._bad_aps.get(mac) != cfg["target"]:
+                    self._bad_aps[mac] = cfg["target"]
+                    self.event(None, "AP %s: its entry in aps.json can't be used (%s: %s)" % (
+                        mac, type(e).__name__, e), kind="ap", level="warn")
+                continue
+            self._bad_aps.pop(mac, None)
             link.paused = bool(cfg.get("paused"))
             self.links[mac] = link
             link.start()
@@ -307,9 +319,9 @@ class Coordinator:
         heard = ap in (t.get("rssi_by_ap") or {})
         return (0 if own else 1 if heard else 2, -(t.get("last_seen") or 0))
 
-    def _join_frame(self, t, link, kp, kt):
+    def _join_frame(self, t, link, kp, kt, key_id=proto.KEYID_PAIR):
         body = kt + self.net_id + bytes([self.state["channel"]]) + struct.pack("<H", t.get("interval", DEFAULT_INTERVAL)) + b"\x00"
-        return proto.seal(kp, proto.KEYID_PAIR, 0, link.mac, proto.mac_bytes(t["mac"]), proto.JOIN_ACCEPT, 1, body)
+        return proto.seal(kp, key_id, 0, link.mac, proto.mac_bytes(t["mac"]), proto.JOIN_ACCEPT, 1, body)
 
     def _send_rf(self, mac, link):
         on = (self.ap_cfg.get(mac) or {}).get("rf_enabled", True)
@@ -355,8 +367,9 @@ class Coordinator:
                           "itself (no coordinator session in time)" % (link.fw or 0, st["done_fw"]))
                 self.event(None, "AP %s ROLLED BACK to firmware %04x (%s did not reach the coordinator in time)" % (
                     self.ap_name(mac), link.fw or 0, st["done_fw"]), kind="ap", level="warn")
-                a = self.accepts.get(t["mac"])
-                if a:
+            for am, a in list(self.accepts.items()):  # codes entered: this AP answers their JOIN_REQs too
+                t = self.state["tags"].get(am)
+                if t:
                     self._push_tag(t, [link], key=a["kt"])
                     link.send(aplink.M_JOIN_SET, proto.mac_bytes(t["mac"]) + b"\x01" + self._join_frame(t, link, a["kp"], a["kt"]))
 
@@ -548,6 +561,18 @@ class Coordinator:
             self.event(mac, "identified: %s, %sx%s, %s, fw %04x" % (
                 info.get("build", "?"), info.get("width", "?"), info.get("height", "?"),
                 "/".join(info.get("formats", [])), info.get("fw", 0)), kind="tag", details={"identify": info})
+            if t.get("setup"):
+                self.setup.on_identify(t)  # the manual flow: the test picture, now that the tag's size is known
+            lp = t.get("label_pending")  # given while pairing: written once the tag says it can keep it
+            if lp and t["state"] == "paired":
+                t.pop("label_pending", None)
+                if proto.supports(t, "label") and not info.get("model"):
+                    try:
+                        self.set_label(mac, lp["model"], lp.get("type_name", ""))
+                    except ValueError as e:
+                        self.event(mac, "label info from pairing not written: %s" % e, kind="tag", level="warn")
+                elif not info.get("model"):
+                    self.event(mac, "label info from pairing not written: this tag can't keep it", kind="tag", level="warn")
             self._save()
         elif et == aplink.E_AUTHFAIL:
             mtype, ctr, reason = struct.unpack("<BIB", p[8:14])
@@ -567,6 +592,10 @@ class Coordinator:
 
     def _on_join(self, t, mac, link, rssi, lqi, info):
         ap = link.mac[::-1].hex()
+        if (info.get("flags") or 0) & proto.JOIN_FLAG_SETUP:  # setup mode (m3setup.py): never a normal new tag
+            if t is None or t.get("setup"):
+                self.setup.on_join(t, mac, link, rssi, lqi, info)
+            return
         if t is None and self.oepl1.expecting(mac):  # an OEPL1 tag we migrated, now on OEPL2: list it
             old = self.oepl1.joined(mac)
             t = self.state["tags"][mac] = {"mac": mac, "alias": "", "state": "pending", "key": None,
@@ -586,13 +615,20 @@ class Coordinator:
             t = self.state["tags"][mac] = {"mac": mac, "alias": "", "state": "pending", "key": None,
                                            "first_seen": time.time(), "interval": DEFAULT_INTERVAL, "image_id": 0,
                                            "queue": [], "cmd_seq": 0}
+            self._join_info(t, info)
             self.ignored_joins.pop(mac, None)
-            self.event(mac, "new tag wants to join (hw %02x, %s)" % (info.get("hw", 0xFF), tagmodel.board_name(
-                dict(t, hw=info.get("hw")))), kind="join", details={"join": info, "ap": ap, "rssi": rssi})
+            jt = dict(t, hw=info.get("hw"))
+            self.event(mac, "new tag wants to join (hw %02x: %s, %s)" % (info.get("hw", 0xFF), tagmodel.board_name(jt),
+                                                                       tagmodel.type_name(jt)),
+                       kind="join", details={"join": info, "ap": ap, "rssi": rssi})
             self.bus.publish("tag_new", {"mac": mac})
         elif t["state"] == "paired":
             t["state"], t["key"] = "pending", None
             self.event(mac, "known tag asks to join again: it lost its key", kind="join", level="warn")
+        self._join_info(t, info)
+        note = self.setup.note_for(mac)  # it just left setup mode (m3setup.py): new, or listed from before
+        if note and t["state"] == "pending":
+            t["note"] = note
         t.update({k: info[k] for k in ("hw", "fw") if k in info})
         self._seen(t, link, rssi, lqi)
         a = self.accepts.get(mac)
@@ -611,6 +647,12 @@ class Coordinator:
             elif rej is None and a["joins"] >= WRONG_CODE_JOINS:
                 # older tag fw: it keeps asking although every AP has been answering with the accept
                 self._wrong_code(t, "the tag keeps asking to join after %d accepts" % a["joins"])
+
+    @staticmethod
+    def _join_info(t, info):
+        """Size, colours and model code from the JOIN_REQ: names the tag type before it identifies (tagmodel)."""
+        if info.get("width") or info.get("colors") or info.get("model"):
+            t["join_info"] = {k: info.get(k) for k in ("width", "height", "colors", "model")}
 
     def _checkin_details(self, t, ci, sent_seq, link, ctr, rssi, lqi):
         ap = link.mac[::-1].hex()
@@ -708,7 +750,9 @@ class Coordinator:
             t = self._paired(mac)
             rf = (t.get("info") or {}).get("refresh")
             if choice is not None:
-                if choice not in refresh.CHOICES:
+                if not isinstance(choice, str) or not (choice in refresh.CHOICES or re.fullmatch(r"mode:\d+", choice)):
+                    raise ValueError("refresh: %s or mode:<id>" % ", ".join(refresh.CHOICES))
+                if choice not in refresh.CHOICES and rf:
                     refresh.choose(rf, choice, 0)  # validates mode:<id> against the tag's modes
                 t["refresh"] = choice
             if clear_after is not None:
@@ -838,6 +882,11 @@ class Coordinator:
         self._queue_progress(t, ci, sent_seq)
         if ci["image_id"] and ci["image_id"] != t.get("image_id"):
             t["image_id"] = ci["image_id"]
+        if t.get("setup"):
+            self.setup.on_checkin(t, ci)  # may forget the session
+            return
+        if ci.get("setup"):
+            self._label_result(t, ci["setup"])
         self._save()
 
     def _queue_progress(self, t, ci, sent_seq):
@@ -988,7 +1037,10 @@ class Coordinator:
         while not self._stop:
             time.sleep(5)
             with self.lock:
-                self._tick()
+                try:
+                    self._tick()
+                except Exception:  # noqa: BLE001  (one bad entry must not stop housekeeping for good)
+                    log.exception("housekeeping")
 
     def _tick(self):
         self._load_aps()
@@ -996,6 +1048,7 @@ class Coordinator:
         now = time.time()
         self._fw_auto_check(now)
         self._scan_watch(now)
+        self.setup.tick(now)
         for mac, a in list(self.accepts.items()):
             if now > a["until"]:
                 del self.accepts[mac]
@@ -1069,11 +1122,13 @@ class Coordinator:
         img = next((it for it in q if it["kind"] == "image"), None)
         fw_item = next((it for it in q if it["kind"] == "firmware"), None)
         ap = t.get("ap")
-        hw = proto.HW_TYPES.get(t.get("hw"))
+        hw = proto.HW_TYPES.get(t.get("hw")) if not t.get("setup") else ("M3 in setup mode", None, None)
         d = {
             "mac": t["mac"], "alias": t.get("alias", ""), "name": t.get("alias") or t["mac"], "state": t["state"],
             "status": tagmodel.status(t, eff, pr, now), "hw": t.get("hw"),
-            "hw_name": hw[0] if hw else "unknown", "board": tagmodel.board_name(t), "type": tagmodel.type_name(t),
+            "hw_name": hw[0] if hw else "unknown", "board": hw[0] if t.get("setup") else tagmodel.board_name(t),
+            "type": tagmodel.type_name(t), "setup": (t["setup"].get("phase") if t.get("setup") else None),
+            "model": tagmodel.model_view(t),
             "width": i.get("width") or (hw[1] if hw else None), "height": i.get("height") or (hw[2] if hw else None),
             "colors": i.get("colors"), "fw": t.get("fw"), "fw_hex": "%04x" % t["fw"] if t.get("fw") else None,
             "interval": t.get("interval", DEFAULT_INTERVAL), "effective_interval": eff,
@@ -1109,7 +1164,7 @@ class Coordinator:
             "nfc": bool(caps and caps & proto.CAP_NFC) if caps is not None else None,
             "nfc_info": dict(i.get("nfc") or {}, writable=bool(caps and caps & proto.CAP_NFC) and proto.supports(t, "nfc_write"),
                              last=t.get("nfc"), result=t.get("nfc_result")) if caps and caps & proto.CAP_NFC else None,
-            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update", "diag")},
+            "supports": dict({f: proto.supports(t, f) for f in ("redraw", "nfc_write", "measure", "storage", "boot_update", "diag", "label")},
                              clean=bool((i.get("refresh") or {}).get("redraw_opts"))),
             "refresh": ({"modes": i["refresh"]["modes"], "sequence": i["refresh"]["sequence"],
                          "redraw_opts": i["refresh"]["redraw_opts"], "choice": t.get("refresh") or "auto",
@@ -1208,11 +1263,19 @@ class Coordinator:
         self.event(mac, "wrong pairing code (%s)" % why, kind="pair", level="warn")
         self._save()
 
-    def enter_code(self, mac, code):
+    def enter_code(self, mac, code, model=None, type_name=None):
+        """Pair with the code the tag shows. model (the label's model code), optional: written to tags that can
+        keep it (feature LABEL) once they have identified."""
         with self.lock:
             t = self.tag(mac)
             if t is None:
                 raise KeyError(mac)
+            if model:
+                import m3types
+                d = m3types.decode_model(model)
+                if d.get("error"):
+                    raise ValueError(d["error"])
+                t["label_pending"] = {"model": d["model"], "type_name": (type_name or "").strip()}
             links = self._up_links()
             if not links:
                 raise ValueError("no access point is connected")
@@ -1260,7 +1323,15 @@ class Coordinator:
         if not rf:
             return [0], b""
         shown = (t.get("inks_by_image") or {}).get(str(t.get("image_id")))
-        ids = refresh.choose(rf, choice or t.get("refresh") or "auto", inks, t.get("temp"), shown)
+        try:
+            ids = refresh.choose(rf, choice or t.get("refresh") or "auto", inks, t.get("temp"), shown)
+        except ValueError:
+            if choice:  # asked for with this image: say so
+                raise
+            # the saved choice no longer fits the tag (a mode it doesn't report any more): the default
+            self.event(t["mac"], "refresh setting %r doesn't fit the tag's modes: auto used" % t.get("refresh"),
+                       kind="tag", level="warn")
+            ids = refresh.choose(rf, "auto", inks, t.get("temp"), shown)
         return ids, refresh.options(ids, t.get("clear_after") or 0)
 
     def set_image(self, mac, raw, preview_png, encrypt=False, compress=True, no_draw=False, refresh_choice=None):
@@ -1704,8 +1775,8 @@ class Coordinator:
     def tag_dims(self, t):
         """(width, height, rotation) from the tag's identify packet, else from the OEPL hw-type table."""
         i = t.get("info") or {}
-        if "width" in i and "rotation" in i:
-            return i["width"], i["height"], i["rotation"]
+        if "width" in i:  # (no layout TLV 04: rotation 0, as drawable() lets such a tag through)
+            return i["width"], i["height"], i.get("rotation", 0)
         return imaging.dims(t["hw"])
 
     COMMANDS = {"unpair": proto.CMD_UNPAIR, "reboot": proto.CMD_REBOOT, "identify": proto.CMD_IDENTIFY,
@@ -1829,7 +1900,7 @@ class Coordinator:
                 raise ValueError("unknown command %r" % cmd)
             item = self._enqueue(t, item)
             if (item.get("args") or {}).get("forget_after"):
-                wait = max(FORGET_WAIT_MIN, FORGET_WAIT_INTERVALS * (t.get("effective_interval") or t.get("interval") or 30))
+                wait = max(FORGET_WAIT_MIN, FORGET_WAIT_INTERVALS * max(self.effective_interval(t), t.get("reported_interval") or 0))
                 t["forget_pending"] = {"item": item["id"], "mode": item["args"]["forget_after"], "queued": time.time(),
                                        "until": time.time() + (wait if item["args"]["forget_after"] == "sent" else FORGET_CONFIRM_MAX)}
             if cmd == "led":
@@ -1842,6 +1913,56 @@ class Coordinator:
             self.event(mac, "%s queued" % item["label"], kind="queue")
             self._save()
             return item
+
+    # ---- the label block (model code from the label, a short type name): command 17 LABEL, write-once on the tag
+    def set_label(self, mac, model, type_name=""):
+        """Queue LABEL: stage the label block (UICR 0x60) and write it. Returns what was decoded from the model code."""
+        import m3types
+        import zlib
+        with self.lock:
+            t = self._paired(mac)
+            if not proto.supports(t, "label"):
+                raise ValueError("this tag can't keep a label (identify feature bit 12: nRF52811 firmware with the setup wizard)")
+            have = ((t.get("info") or {}).get("model") or {}).get("model")
+            if have:
+                raise ValueError("this tag has its label info already (%s): it is written once" % have)
+            dec = m3types.decode_model(model)
+            if dec.get("error"):
+                raise ValueError(dec["error"])
+            name = (type_name or "").strip()
+            if len(name) > 16 or any(not 32 <= ord(ch) < 127 for ch in name):
+                raise ValueError("the type name: at most 16 plain characters (A-Z, 0-9, space, punctuation)")
+            blk = m3types.label_block(dec["model"], name)
+            staged = bytearray(b"\xff" * 128)
+            staged[m3types.LABEL_ADDR:m3types.LABEL_ADDR + 32] = blk
+            step = t.get("label_step", 0)
+            items = []
+            for off in (0, 16):
+                step = (step + 1) & 0xFF
+                items.append(bytes([proto.CMD_LABEL, 0x07, step, m3types.LABEL_ADDR + off]) + blk[off:off + 16])
+            step = (step + 1) & 0xFF
+            items.append(bytes([proto.CMD_LABEL, 0x08, step]) + struct.pack("<I", zlib.crc32(bytes(staged)) & 0xFFFFFFFF))
+            t["label_step"] = step
+            for i, b in enumerate(items):
+                self._enqueue(t, {"kind": "command", "name": "label", "args": {"model": dec["model"], "type_name": name},
+                                  "label": "label info: %s" % ("write " + dec["model"] if i == 2 else "stage part %d" % (i + 1)),
+                                  "bytes": b.hex()})
+            self.event(mac, "label info queued: %s (%s)%s" % (dec["model"], dec["text"], ", " + name if name else ""), kind="queue")
+            self._save()
+            return dec
+
+    def _label_result(self, t, st):
+        """CHECKIN TLV 0B outside setup mode: the result of a LABEL step."""
+        import m3setup
+        if st["op"] != 0x08:
+            if st["state"] == 2:
+                self.event(t["mac"], "label info refused: %s" % m3setup.ERRORS.get(st["err"], st["err"]), kind="tag", level="warn")
+            return
+        if st["state"] == 1:
+            self.event(t["mac"], "label info written to the tag", kind="tag")
+        elif st["state"] == 2:
+            self.event(t["mac"], "label info NOT written: %s" % m3setup.ERRORS.get(st["err"], "error %d" % st["err"]),
+                       kind="tag", level="warn")
 
     def _forget(self, t):
         """Drop a tag's record, and its entries at every AP (both MACs during a MAC change)."""
@@ -2011,7 +2132,10 @@ class Coordinator:
                 link = self.links.get(mac)
                 left = s["rounds_left"] - 1
                 if link and link.up and self.ap_tag_count(mac) == 0:
-                    self.start_scan(mac, channels=list(proto.CHANNELS), auto=True, rounds=left)
+                    try:
+                        self.start_scan(mac, channels=list(proto.CHANNELS), auto=True, rounds=left)
+                    except ValueError as e:  # the AP came back on firmware without scans: no more rounds
+                        s["next_round"], s["error"] = None, str(e)
                 else:
                     s["next_round"] = None  # tags came, or the link went: no more rounds, nothing moves
                 continue
