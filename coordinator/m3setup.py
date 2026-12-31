@@ -19,6 +19,7 @@ The steps, each a SETUP command (op step args) whose result comes back in CHECKI
 """
 import struct
 import time
+import urllib.parse
 import zlib
 
 import aplink
@@ -31,7 +32,7 @@ RATE_S = 300     # one new setup tag per 5 minutes
 QUIET_S = 600    # a session not heard from for this long is forgotten
 HEARD_S = 120    # setup tags heard in the last 2 minutes are listed
 SETUP_INTERVAL = 3
-OPS = {"test_card": 0x03, "stage": 0x07, "commit": 0x08, "selftest": 0x09, "abort": 0x0A}
+OPS = {"probe": 0x01, "test_card": 0x03, "blink": 0x04, "watch_pins": 0x06, "stage": 0x07, "commit": 0x08, "selftest": 0x09, "abort": 0x0A}
 OP_NAMES = {v: k for k, v in OPS.items()}
 STATES = {0: "busy", 1: "done", 2: "failed"}
 ERRORS = {0: None, 1: "bad arguments", 2: "the infopage is not blank and differs (erase it with a programmer)",
@@ -88,9 +89,78 @@ class SetupWizard:
                              "pattern": m.get("pattern", 0)}
         if s.get("stock"):
             out["stock"] = s["stock"]
+        rep = (t.get("info") or {}).get("setup_report") or {}
+        kind = m3manual.busy_kind(rep.get("busy"))
+        if kind:
+            out["probe"] = kind
+        if "pins" in rep:
+            out["pins_seen"] = rep["pins"]
+        out["watching"], out["blinked"] = bool(s.get("watching")), bool(s.get("blinked"))
+        if s.get("manual") and s.get("phase") in ("confirm_selftest", "leaving"):
+            out["share_url"] = self.share_url(t)
         out["mac"] = t["mac"]
         out["state"] = t["state"]
         return out
+
+    SHARE_REPO = "https://github.com/OpenEPaperLink/Tag_FW_nRF52811/issues/new"
+
+    def share_url(self, t):
+        """A prefilled GitHub issue with what the manual flow found (OEPL2_Protocol spec/14, sharing): opened by the
+        user in their browser, nothing is sent from here. Without the MAC: the infopage's id bytes (0-3) and the low
+        digit of the MAC suffix are left out."""
+        import version
+        s = t["setup"]
+        m = s["manual"]
+        c = m["cfg"]
+        f = m3manual.FAMILY[c["family"]]
+        lab = (m.get("label") or {})
+        model = lab.get("model") or ""
+        dec = m3types.decode_model(model) if model else {}
+        ip = bytes.fromhex(s["infopage"]) if s.get("infopage") else b""
+        stock, _ = self._report(t)
+        disp = bytearray(ip[0x50:0x60]) if len(ip) >= 0x60 else bytearray()
+        if disp:
+            disp[14] &= 0xF0  # the suffix's low digit comes from the MAC's check digit
+        rep = (t.get("info") or {}).get("setup_report") or {}
+        b, hw = rep.get("busy"), rep.get("hw")
+        probe_text = ("%s: pull-up %d, pull-down %d, after reset %d, settled %d after %d ms" % (
+            m3manual.busy_kind(b), b["pullup"], b["pulldown"], b["first"], b["settled"], b["ms"])) if b else None
+        hw_text = ("flash id %s, %d KB, NFC %s" % (hw["flash_id"], hw["flash_kb"], "%02X" % hw["nfc"] if hw["nfc"] else "none")) if hw else None
+        title = "New M3 type: %s %d x %d %s (setup wizard)" % (model or ("type digits " + s["label"]["type_digits"]),
+                                                               c["w"], c["h"], c["colours"])
+        geo = ", ".join(n for n, on in (("drawn sideways", c.get("dir")), ("mirrored vertically", c.get("mv")),
+                                         ("mirrored horizontally", c.get("mh"))) if on) or "as drawn"
+        tries = "\n".join("| %d | %s | %s x %s | %s |" % (i + 1, m3manual.FAMILY[h["cfg"]["family"]]["name"], h["cfg"]["w"],
+                                                         h["cfg"]["h"], h["seen"]) for i, h in enumerate(m["history"][-20:]))
+        body = "\n".join([
+            "A Solum M3 that this firmware does not know, set up by hand with the OEPL2 setup wizard (coordinator %s, "
+            "tag firmware %04X)." % (version.VERSION, t.get("fw") or 0),
+            "",
+            "**Please add:** a photo of the tag's test card as the wizard left it, and of its label (you may cover the MAC).",
+            "",
+            "| | |", "|---|---|",
+            "| model code (label) | %s |" % (model or "not given"),
+            "| decoded | %s |" % (dec.get("text") or "-"),
+            "| type digits (label) | %s |" % s["label"]["type_digits"],
+            "| resolution | %d x %d |" % (c["w"], c["h"]),
+            "| colours | %s |" % c["colours"],
+            "| driver | %s (controller byte %02X, display block driver %d) |" % (
+                f["name"], f["controller"], m3types.DRIVERS[f["driver"]]),
+            "| geometry | %s, %d quarter turns for pictures |" % (geo, c.get("turns", 0)),
+            "| offsets | x %d, y %d |" % (c.get("xoff", 0), c.get("yoff", 0)),
+            "| buttons, LED | %s, %s |" % ("yes" if c.get("buttons") else "no", "yes" if c.get("led") else "no"),
+            "| BUSY line (PROBE) | %s |" % (probe_text or "not measured"),
+            "| flash, NFC | %s |" % (hw_text or "-"),
+            "",
+            "Factory infopage (bytes 04-1F; 00-03 are part of the MAC, left out): `%s`" % (
+                stock[4:].hex(" ").upper() if stock else "erased (the tag had none)"),
+            "",
+            "Display block written by the wizard (infopage 0x50, low digit of the MAC suffix left out): `%s`" % (
+                bytes(disp).hex(" ").upper() if disp else "-"),
+            "",
+            "Tries:", "", "| # | driver | size | the tag showed |", "|---|---|---|---|", tries,
+        ])
+        return self.SHARE_REPO + "?" + urllib.parse.urlencode({"title": title, "body": body})
 
     @staticmethod
     def _report(t):
@@ -159,6 +229,7 @@ class SetupWizard:
         s["label"] = chk
         if manual or not chk["fits"] or stock:
             s["phase"], s["templates"] = "describe", []
+            self._send(t, "probe", b"", "setup: measure the display's BUSY line")  # its answer orders the drivers
             self.c._save()
             return self.session_view(t)
         s["templates"] = [{"index": i, "name": n, "stype": f["stype"], "type": f["name"]}
@@ -244,7 +315,8 @@ class SetupWizard:
         else:
             note = None
         w, h = res[0]
-        cfg = {"family": m3manual.family_order(colours, w, h, st.get("controller"))[0], "w": w, "h": h, "colours": colours,
+        kind = m3manual.busy_kind(((t.get("info") or {}).get("setup_report") or {}).get("busy"))
+        cfg = {"family": m3manual.family_order(colours, w, h, st.get("controller"), kind)[0], "w": w, "h": h, "colours": colours,
                "buttons": bool(d.get("buttons")), "led": bool(d.get("led")),
                "suffix": m3manual.mac_suffix(s["label"]["mac"][4:])}
         s["manual"] = {"desc": {k: d.get(k) for k in ("colours", "width", "height", "mm_w", "mm_h", "buttons", "led")},
@@ -253,6 +325,20 @@ class SetupWizard:
         s["error"] = None
         self._attempt(t)
         s["error"] = note
+        return self.session_view(t)
+
+    def find_buttons(self, mac, seconds=10):
+        """WATCH_PINS: the tag watches its button pins while the user presses each button."""
+        t = self._session(mac)
+        self._send(t, "watch_pins", bytes([max(3, min(30, int(seconds)))]), "setup: watch the button pins")
+        t["setup"]["watching"] = True
+        return self.session_view(t)
+
+    def flash_led(self, mac):
+        """BLINK: three white flashes on the LED's pins, for the user to confirm."""
+        t = self._session(mac)
+        self._send(t, "blink", bytes([7, 100, 3]), "setup: flash the LED")
+        t["setup"]["blinked"] = False
         return self.session_view(t)
 
     def feedback(self, mac, seen):
@@ -264,7 +350,7 @@ class SetupWizard:
             raise ValueError("wait for the tag to draw")
         if seen not in ("nothing", "garbage", "stripes", "half", "card"):
             raise ValueError("seen: nothing, garbage, stripes, half or card")
-        s["manual"]["history"].append({"cfg": s["manual"]["cfg"], "seen": seen})
+        s["manual"]["history"].append({"cfg": dict(s["manual"]["cfg"]), "seen": seen})
         if seen == "card":
             self._attempt(t, pattern=1, after="measure")
         else:
@@ -275,7 +361,8 @@ class SetupWizard:
     def _next(self, t, seen):
         m = t["setup"]["manual"]
         c = m["cfg"]
-        order = m3manual.family_order(c["colours"], c["w"], c["h"], (t["setup"].get("stock") or {}).get("controller"))
+        order = m3manual.family_order(c["colours"], c["w"], c["h"], (t["setup"].get("stock") or {}).get("controller"),
+                                      m3manual.busy_kind(((t.get("info") or {}).get("setup_report") or {}).get("busy")))
         if seen in ("garbage", "stripes") and not m.get("dir_tried"):
             # a panel drawn sideways (the 2.9", 4.3", 11.6"): with the lines the wrong way the controller gets lines of
             # the wrong length, which shows as noise or stripes, never as a turned card: the other way first
@@ -458,11 +545,19 @@ class SetupWizard:
             s["status"] = {"op": op, "step": st["step"], "state": state, "err": ERRORS.get(st["err"], st["err"])}
             if state == "failed" and op == "test_card" and s.get("phase") == "attempt":
                 # the panel did not refresh with this driver: the next one, without asking
-                s["manual"]["history"].append({"cfg": s["manual"]["cfg"], "seen": "no refresh (BUSY)"})
+                s["manual"]["history"].append({"cfg": dict(s["manual"]["cfg"]), "seen": "no refresh (BUSY)"})
                 self._next(t, "nothing")
                 self.c._save()
                 return
-            if state == "failed":
+            if state == "failed" and op in ("probe", "watch_pins", "blink"):
+                s.pop("watching", None)  # firmware without these ops (unknown op): nothing measured
+                if op != "probe":
+                    s["error"] = "this tag's firmware can't do that yet (0244 and later)"
+            elif op == "watch_pins" and state == "done":
+                s.pop("watching", None)  # the pins come with the identify that follows
+            elif op == "blink" and state == "done":
+                s["blinked"] = True
+            elif state == "failed":
                 s["error"] = "%s: %s" % (op, ERRORS.get(st["err"], "error %d" % st["err"]))
                 s["phase"] = {"test_card": "template", "commit": "confirm_card", "selftest": "confirm_card"}.get(op, s["phase"])
             elif state == "done":

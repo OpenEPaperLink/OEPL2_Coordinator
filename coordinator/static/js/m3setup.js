@@ -60,6 +60,8 @@ function stepHTML(v) {
       Tell what you know; the wizard then tries the display drivers this firmware has, and you say what you see.</p>
       ${s.stock ? `<p class="small muted">The tag's own infopage says ${st.width}×${st.height}, ${esc(st.colours || "?")}, type byte ${Number(st.stype).toString(16).toUpperCase()}: filled in below.
         It stays as it is; the wizard adds its display block${st.label_used ? " (the tag has label info already)" : " and the label info"}.</p>` : ""}
+      ${s.probe ? `<p class="small muted">The display's BUSY line: ${s.probe === "none" ? "<b>nothing answers</b> (check the display's flex cable)" :
+        s.probe === "ssd" ? "an SSD16xx-style controller: those drivers come first" : "a UC-style controller: those drivers come first"}.</p>` : ""}
       <div class="stack">
       <label class="field">Colours <select class="input" name="colours">${["BWR", "BW", "BWY", "BWRY"].map(col).join("")}</select></label>
       <div class="row"><label class="field">Resolution, if known <input class="input" name="width" placeholder="width" ${val("width")} style="width:6em"></label>
@@ -67,7 +69,12 @@ function stepHTML(v) {
         <span class="muted">or</span>
         <label class="field">Visible area in mm <input class="input" name="mm_w" placeholder="width" style="width:6em"></label>
         <label class="field">&nbsp;<input class="input" name="mm_h" placeholder="height" style="width:6em"></label></div>
-      <div class="row"><label class="row"><input type="checkbox" name="buttons" ${st.buttons ? "checked" : ""}> has buttons</label> <label class="row"><input type="checkbox" name="led"> has an LED</label></div>
+      <div class="row"><label class="row"><input type="checkbox" name="buttons" ${st.buttons ? "checked" : ""}> has buttons</label>
+        <button class="btn small" data-s="buttons" title="The tag watches its button pins for 10 s: press each button once">Find the buttons</button>
+        <span class="small muted" id="setupPins"></span></div>
+      <div class="row"><label class="row"><input type="checkbox" name="led"> has an LED</label>
+        <button class="btn small" data-s="blink" title="Three white flashes on the LED's pins">Flash the LED</button>
+        <span class="small muted" id="setupBlink"></span></div>
       <label class="field">Model on the label (optional) <input class="input code" name="model" placeholder="EL068H3WRA" style="width:12em"></label>
       <label class="field">Type name (optional, 16 characters; sent openly while pairing) <input class="input" name="type_name" placeholder="M3 Lite 6.8" style="width:16em"></label>
       </div><p><button class="btn primary" data-s="describe">Start trying</button></p></div>${err}${abort}`;
@@ -120,11 +127,16 @@ function stepHTML(v) {
   }
   if (s.phase === "confirm_selftest") {
     return `<p>The tag restarted on the infopage it now has, and drew the test card again. Does it show the same card?</p>${cardSVG(s.infopage)}
-      <p><button class="btn primary" data-s="finish">Yes: finish</button></p>${abort}`;
+      <p><button class="btn primary" data-s="finish">Yes: finish</button></p>${share(s)}${abort}`;
   }
   if (s.phase === "leaving" || s.phase === "aborting") return `<p>The tag is leaving setup mode…</p>`;
   return `<p>${esc(s.phase)}</p>${err}${abort}`;
 }
+
+// a type nobody knew: what was found, as a GitHub issue the user fills in and sends (nothing is sent from here)
+const share = s => s && s.share_url ? `<p class="small">This type is new: <a href="${esc(s.share_url)}" target="_blank"
+  rel="noopener">share what was found</a> (opens a prefilled GitHub issue, without the tag's MAC; add a photo of the test
+  card and the label), so a later firmware knows it by itself.</p>` : "";
 
 export function openSetup() {
   let v = null, timer = null, retry = false, ended = null;
@@ -138,7 +150,14 @@ export function openSetup() {
     if (v.sessions[0]) v.sessions[0].retry = retry && v.sessions[0].phase === "confirm_card";
     const label = body.querySelector("#setupLabel"), ph = v.sessions[0] && v.sessions[0].phase;
     if (label && ph === "label") return;  // don't wipe what is being typed
-    if (body.querySelector("[data-keep]") && body.dataset.phase === ph) return;
+    if (body.querySelector("[data-keep]") && body.dataset.phase === ph) {  // the form stays: only the test results
+      const s = v.sessions[0], pins = body.querySelector("#setupPins"), bl = body.querySelector("#setupBlink");
+      if (pins) pins.textContent = s.watching ? "press each button now…" : s.pins_seen ? (s.pins_seen.length ?
+        "seen: P0." + s.pins_seen.join(", P0.") : "no button seen") : "";
+      if (s.pins_seen && s.pins_seen.length && !s.watching) body.querySelector('[name="buttons"]').checked = true;
+      if (bl) bl.textContent = s.blinked ? "did it flash? tick the box if it did" : "";
+      return;
+    }
     body.dataset.phase = ph || "";
     body.innerHTML = stepHTML(v);
   };
@@ -148,7 +167,7 @@ export function openSetup() {
       v = await get("/api/setup");
       if (prev && !v.sessions[0] && prev.phase === "leaving") {
         ended = `<p><b>Done.</b> The tag restarts as <span class="mono">${esc(prev.label.mac)}</span>, unpaired, with a pairing code on its screen:
-          it appears under Tags as a new tag; enter its code as for any other.</p>`;
+          it appears under Tags as a new tag; enter its code as for any other.</p>${share(prev)}`;
       }
       render();
     } catch (e) { toast(e.message, "error"); }
@@ -175,6 +194,8 @@ export function openSetup() {
         break;
       }
       case "seen": act(() => post(`/api/setup/${mac}/feedback`, { seen: b.dataset.v })); break;
+      case "buttons": act(() => post(`/api/setup/${mac}/buttons`, { seconds: 10 })); break;
+      case "blink": act(() => post(`/api/setup/${mac}/blink`)); break;
       case "confirm": act(() => post(`/api/setup/${mac}/confirm`, { good: !!b.dataset.v })); break;
       case "corner": act(() => post(`/api/setup/${mac}/image`, { corner: b.dataset.v })); break;
       case "stage": act(() => post(`/api/setup/${mac}/stage`, { template: +body.querySelector("input[name=tpl]:checked").value })); break;

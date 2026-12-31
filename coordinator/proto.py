@@ -417,6 +417,13 @@ def parse_ident(blob):
                     rep["stock"] = sv.hex()
                 elif st == 2 and sv:
                     rep["used"] = sv[0]
+                elif st == 3 and len(sv) >= 5:  # BUSY (PROBE): pull-up|pull-down<<1, after reset, settled, ms(2)
+                    rep["busy"] = {"pullup": sv[0] & 1, "pulldown": sv[0] >> 1 & 1, "first": sv[1], "settled": sv[2],
+                                   "ms": sv[3] | sv[4] << 8}
+                elif st == 5 and len(sv) >= 4:  # PINS (WATCH_PINS): bit n = P0.n changed
+                    rep["pins"] = [n for n in range(32) if int.from_bytes(sv[:4], "little") >> n & 1]
+                elif st == 4 and len(sv) >= 6:  # HW: flash id(3) flash KB(2) nfc address
+                    rep["hw"] = {"flash_id": sv[0:3].hex(), "flash_kb": sv[3] | sv[4] << 8, "nfc": sv[5]}
                 i += 2 + v[i + 1]
             out["setup_report"] = rep
         elif t == 21:  # MODEL: the label's model code, 0, a short type name (spec/14)

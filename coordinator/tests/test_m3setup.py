@@ -341,3 +341,74 @@ class TestManualFlow(Base):
         self.c.setup.feedback(SMAC, "garbage")  # then the next driver, the usual way round
         self.assertNotEqual(s["manual"]["cfg"]["family"], fam)
         self.assertFalse(s["manual"]["cfg"]["dir"])
+
+    def test_share_url(self):
+        import urllib.parse
+        t = self.paired()
+        self.c.setup.label(SMAC, LABEL, manual=True)
+        self.c.setup.describe(SMAC, {"colours": "BWR", "width": 640, "height": 384, "model": "EL068H3WRA"})
+        self.drain()
+        self.done(0x03, state=2, err=5)  # no refresh: the next driver
+        self.drain()
+        self.done(0x03)
+        self.c.setup.feedback(SMAC, "card")
+        s = t["setup"]
+        s["phase"] = "confirm_selftest"
+        url = self.c.setup.session_view(t)["share_url"]
+        self.assertTrue(url.startswith("https://github.com/OpenEPaperLink/Tag_FW_nRF52811/issues/new?"))
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        body, title = q["body"][0], q["title"][0]
+        self.assertIn("EL068H3WRA", title)
+        self.assertIn("640 x 384", body)
+        for secret in (LABEL, LABEL[:8], UICR_ID.hex(), UICR_ID.hex(" ").upper()):
+            self.assertNotIn(secret.lower(), body.lower())  # nothing of the MAC
+        self.assertIn("UC8179 | 640 x 384 | no refresh", body)  # the first try as it was, not the last settings
+        self.assertIn("UC8159", body)
+
+    def test_probe(self):
+        import m3manual
+        v = bytes([1, 32]) + self.STOCK + bytes([2, 1, 3, 3, 5, 2, 1, 1, 0x2c, 0x01, 4, 6, 0xef, 0x40, 0x14, 0x00, 0x04, 0x30])
+        r = proto.parse_ident(bytes([20, len(v)]) + v)["setup_report"]
+        self.assertEqual(r["busy"], {"pullup": 0, "pulldown": 1, "first": 1, "settled": 1, "ms": 300})
+        self.assertEqual(r["hw"], {"flash_id": "ef4014", "flash_kb": 1024, "nfc": 0x30})
+        self.assertEqual(m3manual.busy_kind(r["busy"]), "uc")
+        self.assertEqual(m3manual.busy_kind({"pullup": 0, "pulldown": 0, "first": 1, "settled": 0, "ms": 3}), "ssd")
+        self.assertEqual(m3manual.busy_kind({"pullup": 1, "pulldown": 0, "first": 1, "settled": 1, "ms": 0}), "none")
+        self.assertEqual(m3manual.family_order("BWR", 296, 160, kind="uc")[0], "uc8151")  # small: SSD first normally
+        self.assertEqual(m3manual.family_order("BWR", 296, 160, kind="ssd")[0], "ssd_a")
+        self.assertEqual(m3manual.family_order("BWR", 800, 480, kind="ssd")[0], "ssd_b")
+
+    def test_probe_sent_and_used(self):
+        t = self.paired()
+        self.c.setup.label(SMAC, LABEL, manual=True)
+        self.assertTrue(any((i.get("args") or {}).get("op") == "probe" for i in t["queue"]))
+        t["info"] = {"setup_report": {"busy": {"pullup": 0, "pulldown": 0, "first": 0, "settled": 0, "ms": 2}}}
+        self.assertEqual(self.c.setup.session_view(t)["probe"], "ssd")
+        self.c.setup.describe(SMAC, {"colours": "BWR", "width": 800, "height": 480})
+        self.assertEqual(t["setup"]["manual"]["cfg"]["family"], "ssd_b")  # SSD first, although 800x480 favours UC8179
+
+    def test_probe_unknown_on_old_firmware(self):
+        t = self.paired()
+        self.c.setup.label(SMAC, LABEL, manual=True)
+        self.drain()
+        self.done(0x01, state=2, err=7)  # unknown op
+        self.assertIsNone(t["setup"].get("error"))
+        self.assertEqual(t["setup"]["phase"], "describe")
+
+    def test_buttons_and_led(self):
+        t = self.paired()
+        self.c.setup.label(SMAC, LABEL, manual=True)
+        v = self.c.setup.find_buttons(SMAC)
+        self.assertTrue(v["watching"])
+        q = [bytes.fromhex(i["bytes"]) for i in t["queue"] if (i.get("args") or {}).get("op") == "watch_pins"]
+        self.assertEqual(q[0][1], 0x06)
+        sub = bytes([5, 4]) + ((1 << 28) | (1 << 29)).to_bytes(4, "little")
+        t["info"] = {"setup_report": proto.parse_ident(bytes([20, len(sub)]) + sub)["setup_report"]}
+        self.drain()
+        self.done(0x06)
+        v = self.c.setup.session_view(t)
+        self.assertEqual((v["pins_seen"], v["watching"]), ([28, 29], False))
+        self.c.setup.flash_led(SMAC)
+        self.drain()
+        self.done(0x04)
+        self.assertTrue(self.c.setup.session_view(t)["blinked"])

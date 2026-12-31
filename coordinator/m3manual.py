@@ -47,12 +47,25 @@ def resolution_candidates(width=None, height=None, mm_w=None, mm_h=None):
     return [r for _, r in sorted(out)]
 
 
-def family_order(colours, w, h, controller=None):
-    """Drivers to try, likeliest first; those with the stock infopage's controller byte (if any) before the others."""
+SSD_DRIVERS = {"unissd", "dualssd"}  # BUSY active high; the UC drivers' BUSY is active low
+
+
+def busy_kind(busy):
+    """PROBE's BUSY reading -> "ssd", "uc", "none" (the line floats: no panel answers) or None (not measured)."""
+    if not busy:
+        return None
+    if busy["pullup"] and not busy["pulldown"]:  # it follows the pulls: nothing drives it
+        return "none"
+    return "ssd" if busy["settled"] == 0 else "uc"
+
+
+def family_order(colours, w, h, controller=None, kind=None):
+    """Drivers to try, likeliest first: those with the stock infopage's controller byte (if any), then those of the
+    kind PROBE measured (SSD or UC), then the others, each group in the usual order."""
     keys = _family_order(colours, w, h)
-    if controller is not None:
-        keys = sorted(keys, key=lambda k: FAMILY[k]["controller"] != controller)
-    return keys
+    rank = lambda k: (controller is not None and FAMILY[k]["controller"] != controller,  # noqa: E731
+                      kind in ("ssd", "uc") and (FAMILY[k]["driver"] in SSD_DRIVERS) != (kind == "ssd"))
+    return sorted(keys, key=rank)
 
 
 def _family_order(colours, w, h):

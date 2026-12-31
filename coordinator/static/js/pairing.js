@@ -16,10 +16,10 @@ export async function pairTag(mac, code, model = "") {
 
 // Solum's model code on the label (coordinator m3types.decode_model); our reading, parts of it guessed
 export function decodeModel(text) {
-  const m = (text || "").replace(/[\s-]/g, "").toUpperCase().match(/^EL(\d{3})([A-Z]\d)([A-Z])([A-Z])([A-Z0-9]?)$/);
+  const m = (text || "").replace(/[\s-]/g, "").toUpperCase().match(/^EL(\d{3})([A-Z]\d)([A-Z])([A-Z0-9])([A-Z0-9]?)$/);
   if (!m) return null;
   // as m3types.decode_model: the housing letter is the front bezel's colour (the back can be grey on both)
-  const fam = { H3: "Newton M3", H4: "Newton H4", F3: "F3 (Silabs)" }[m[2]] || m[2], ink = { R: "red", Y: "yellow" }[m[4]];
+  const fam = { H3: "Newton M3", H4: "Newton H4", F3: "F3 (Silabs)", F5: "F5 (Silabs)", F6: "F6 (Silabs)" }[m[2]] || m[2], ink = { R: "red", Y: "yellow", 4: "red and yellow" }[m[4]];
   const front = { B: "black", W: "white" }[m[3]];
   return `${+m[1] / 10}" ${fam}${ink ? ", " + ink : ""}${front ? ", " + front + " front" : ""}${m[5] ? ", revision " + m[5] : ""}`;
 }

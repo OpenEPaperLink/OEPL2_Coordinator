@@ -39,6 +39,15 @@ def setup(app, ctx):
         b = await body_json(req)
         return run(lambda: {"session": c.setup.label(req.match_info["mac"], str(b.get("label") or ""), bool(b.get("manual")))})
 
+    @r.post("/api/setup/{mac}/buttons")
+    async def buttons(req):
+        b = await body_json(req)
+        return run(lambda: {"session": c.setup.find_buttons(req.match_info["mac"], b.get("seconds") or 10)})
+
+    @r.post("/api/setup/{mac}/blink")
+    async def blink(req):
+        return run(lambda: {"session": c.setup.flash_led(req.match_info["mac"])})
+
     @r.post("/api/setup/{mac}/describe")
     async def describe(req):
         b = await body_json(req)

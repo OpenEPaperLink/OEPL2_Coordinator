@@ -2,6 +2,20 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.6.0
+
+- **The M3 setup wizard measures the tag** (nRF52811 0245 and later):
+  - When a type is set up by hand, the tag reads its display's BUSY line first, and the drivers of that kind
+    (SSD16xx-style or UC-style) are tried first. A line that floats is reported: nothing answers, check the
+    display's flex cable.
+  - *Find the buttons:* the tag watches its button pins while you press each button; the ones it sees tick
+    "has buttons". *Flash the LED:* three white flashes, for you to confirm.
+- **Share what the wizard found:** at the end of a type set up by hand, a link opens a prefilled GitHub issue for the
+  firmware with the model code, the settings, every try and what it showed, the factory infopage and the display
+  block written (without the tag's MAC), and what the tag measured. You add photos and send it; the coordinator
+  itself sends nothing.
+- **More model codes:** the Silabs families F5 and F6, the ink digit 4 (four colours).
+
 ## 2.5.1
 
 - **Fixed: no names to nRF52811 tags on 0241 to 0244.** Their firmware kept the tag's name in the record of image slot

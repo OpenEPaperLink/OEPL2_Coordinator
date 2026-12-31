@@ -138,16 +138,18 @@ def check_label(text):
 # From 13 Solum labels (2026-12-31): EL + size in tenths of an inch + family + housing letter + ink + revision.
 # The certification lines (IC, FCC ID, R-R-SLU) carry a base model that may differ (ELH75H3WRA for EL075H3BRA, the
 # 2.7" EL027H3BRA certified as EL029H3WRA): only the MODEL line is the tag's own.
-FAMILIES = {"H3": "Newton M3", "H4": "Newton H4", "F3": "F3 (Silabs)"}  # H4: 1.6" and 2.9", hardware not known yet;
+FAMILIES = {"H3": "Newton M3", "H4": "Newton H4", "F3": "F3 (Silabs)", "F5": "F5 (Silabs)", "F6": "F6 (Silabs)"}
+#   F5/F6: four-colour tags in the EFR32xG22 firmware's notes (EL016F5C4C, EL042F5C4C, EL043F5C4C, EL016F6W4A)  # H4: 1.6" and 2.9", hardware not known yet;
 #                                                                        F3: a 2.6" whose label says "Silabs"
 HOUSINGS = {"W": "white", "B": "black"}  # the front bezel's colour (user, 31 Dec): the back can be grey on both
-INKS = {"R": "red", "Y": "yellow"}  # guess: a BW tag's letter is not known yet
+INKS = {"R": "red", "Y": "yellow", "4": "red and yellow"}  # 4: four colours (BWRY); a BW tag's letter is not known
+HOUSINGS["C"] = "C"  # seen on the F5 BWRY tags (EL0xxF5C4C), meaning open
 REVISIONS = {"A", "C"}           # seen: A, and C on the 4.2", 4.3" and the H4 tags (meaning open: not buttons or LED)
 
 
 def decode_model(text):
     """'EL075H3BRA' -> {model, size (inches), family, housing, ink, revision, guesses: [...]} or {error}."""
-    m = re.fullmatch(r"EL(\d{3})([A-Z]\d)([A-Z])([A-Z])([A-Z0-9]?)", re.sub(r"[\s-]", "", text or "").upper())
+    m = re.fullmatch(r"EL(\d{3})([A-Z]\d)([A-Z])([A-Z0-9])([A-Z0-9]?)", re.sub(r"[\s-]", "", text or "").upper())
     if not m:
         return {"error": "a model code looks like EL075H3BRA (on the label, after MODEL:)"}
     size, fam, housing, ink, rev = m.groups()
@@ -159,10 +161,10 @@ def decode_model(text):
         out["guesses"].append("housing letter %s unknown" % housing)
     if ink not in INKS:
         out["guesses"].append("ink letter %s unknown" % ink)
-    if fam in ("H4", "F3"):
+    if fam in ("H4", "F3", "F5", "F6"):
         out["guesses"].append("%s: this firmware may not run on it (not an nRF52811 Newton M3 as far as known)" % fam)
     out["text"] = "%g\" %s%s%s" % (out["size"], out["family"], ", %s" % out["ink"] if out["ink"] else "",
-                                   ", %s front" % out["housing"] if out["housing"] else "") + (", revision %s" % rev if rev else "")
+                                   (", %s front" % out["housing"] if out["housing"] in ("black", "white") else ", housing %s" % housing)) + (", revision %s" % rev if rev else "")
     return out
 
 

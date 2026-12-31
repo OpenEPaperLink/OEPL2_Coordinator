@@ -189,6 +189,8 @@ with the JOIN_REQ flag SETUP. Such a tag never shows up as a normal new tag.
 | POST | `/api/setup/{mac}/commit` | the card was right: the tag writes the infopage, then reboots on it for a self-test |
 | POST | `/api/setup/{mac}/finish` | after the self-test: the tag leaves setup mode and starts with its real MAC, unpaired |
 | POST | `/api/setup/{mac}/abort` | leave setup mode without writing anything more |
+| POST | `/api/setup/{mac}/buttons` | `{seconds?}` (3-30, default 10): the tag watches its button pins (WATCH_PINS) while the user presses the buttons; the pins come back as `pins_seen` |
+| POST | `/api/setup/{mac}/blink` | three white flashes on the tag's LED pins (BLINK), for the user to confirm; `blinked` when done |
 | POST | `/api/setup/{mac}/describe` | `{colours: BW/BWR/BWY/BWRY, width?, height?, mm_w?, mm_h?, buttons, led, model?, type_name?}`: what the user knows; the first try (driver, size) is drawn |
 | POST | `/api/setup/{mac}/feedback` | `{seen: nothing/garbage/stripes/half/card}`: what the try showed; the next try, or the ruler card after `card` |
 | POST | `/api/setup/{mac}/measure` | `{right, right_ticks, bottom, bottom_ticks, left, top, corner1: tl/tr/bl/br, mirrored}`: read off the ruler card |
@@ -197,7 +199,10 @@ with the JOIN_REQ flag SETUP. Such a tag never shows up as a normal new tag.
 
 Session: `{mac, state, phase, step, status: {op, step, state, err}, label, templates: [{index, name, stype, type}],
 template, infopage (hex, 128 bytes), error, started, last_heard, manual?: {desc, cfg, family, tries, resolutions,
-history, pattern}, stock?: {controller, colours, width, height, buttons, stype, label_used}}`. Phases: `joining`,
+history, pattern}, stock?: {controller, colours, width, height, buttons, stype, label_used}, probe?: "ssd"/"uc"/"none"
+(PROBE, sent when the manual flow starts: which drivers come first; "none": the display's BUSY line floats),
+pins_seen?, watching, blinked, share_url? (at the self-test of the manual flow: a prefilled GitHub issue with what was
+found, without the MAC, for the user to open and send)}`. Phases: `joining`,
 `label`, `template`, `card`, `confirm_card`, `commit`, `selftest`, `confirm_selftest`, `leaving` / `aborting`; the
 manual flow `describe`, `attempt`, `feedback`, `measure`, `confirm_manual`, `identify`, `image`. A session not heard for 10 minutes is
 forgotten.
