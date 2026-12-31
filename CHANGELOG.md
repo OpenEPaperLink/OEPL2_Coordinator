@@ -2,6 +2,13 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.5.1
+
+- **Fixed: no names to nRF52811 tags on 0241 to 0244.** Their firmware kept the tag's name in the record of image slot
+  1, so a name they reported was that record's bytes, and a name sent to them overwrote it. A tag name that isn't
+  printable ASCII now counts as no name. Update those tags to 0245; a garbage name taken over from one of them can be
+  cleared in the tag's settings.
+
 ## 2.5.0
 
 - **The tag's own name** (tags with feature bit 13: nRF52811 0243, 88MZ100 0119, ZBS243 002B and later): the name you

@@ -139,3 +139,14 @@ class TestTagName(unittest.TestCase):
         self.t["info"] = {"features": ["name"], "name_max": 19, "name": "A name of exactly 2"}
         self.c._name_on_identify(self.t, self.t["info"])  # what it keeps of ours: nothing to send
         self.assertEqual(self.names(), [])
+
+
+class TestNameKeyBug(unittest.TestCase):
+    def test_garbage_is_no_name_and_0243_gets_none(self):
+        import proto
+        i = proto.parse_ident(bytes([22, 2, 20, 6]))
+        self.assertEqual((i["name"], i["name_invalid"]), ("", "06"))
+        t = {"info": {"features": ["name"], "ota_type": "oepl2-nrf52811-M3_UNIVERSAL"}, "fw": 0x0243}
+        self.assertFalse(proto.supports(t, "name"))
+        t["fw"] = 0x0245
+        self.assertTrue(proto.supports(t, "name"))

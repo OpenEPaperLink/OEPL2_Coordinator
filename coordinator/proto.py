@@ -338,10 +338,18 @@ def tag_name(alias, most=NAME_MAX):
     return "".join(c if 32 <= ord(c) < 127 else "?" for c in (alias or "").strip())[:most or NAME_MAX].rstrip()
 
 
+# nRF52811 0241-0244 kept the name in the settings key of image slot 1 (KV 9): reading it gave the slot's bytes, and
+# writing it overwrote the slot's record. Fixed in 0245: no NAME to those.
+NAME_BROKEN_NRF = (0x0241, 0x0244)
+
+
 def supports(t, feature):
     """Does this tag support a command or data type? Its identify features say so; ZBS243 firmware older than the
     feature bit is judged by its version. Version numbers mean nothing across chips."""
     i = t.get("info") or {}
+    if feature == "name" and fw_chip(i.get("ota_type")) == "nrf52811" and \
+            NAME_BROKEN_NRF[0] <= (t.get("fw") or 0) <= NAME_BROKEN_NRF[1]:
+        return False
     if feature == "nfc_write" and not (t.get("caps") or 0) & CAP_NFC:  # no chip found at boot (fw 001C set the bit anyway)
         return False
     if feature in (i.get("features") or []):
@@ -377,8 +385,12 @@ def parse_ident(blob):
         elif t == 7:
             out["transfer"] = {"max_block": 1 << v[0], "max_part": v[1], "burst": v[2], "min_gap_ms": v[3] / 4,
                                "rx_buffers": v[4]}
-        elif t == 22 and len(v) >= 1:  # NAME: max name (spec/06)
-            out["name_max"], out["name"] = v[0], bytes(v[1:]).decode("ascii", "replace")
+        elif t == 22 and len(v) >= 1:  # NAME: max name (spec/06); anything but printable ASCII is not a name
+            nm = bytes(v[1:])
+            ok = all(32 <= c < 127 for c in nm)
+            out["name_max"], out["name"] = v[0], nm.decode("ascii") if ok else ""
+            if not ok:
+                out["name_invalid"] = nm.hex()
         elif t in (8, 9, 11):
             out[IDENT_TYPES[t]] = v.decode(errors="replace")
         elif t == 10:
