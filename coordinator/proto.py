@@ -320,7 +320,8 @@ IDENT_TYPES = {1: "hw_type", 2: "fw", 3: "size", 4: "layout", 5: "colors", 6: "f
                9: "ota_url", 10: "features", 11: "build", 12: "eeprom", 13: "nfc", 14: "g5_max_flips",
                15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader", 20: "setup_report", 21: "model",
                22: "name"}
-BOOT_STATES = {0: "current", 1: "update possible", 2: "unknown bootloader"}
+BOOT_STATES = {0: "current", 1: "update possible", 2: "unknown bootloader",
+               3: "update unfinished"}  # 3: page 0 is the stub (power lost mid-update): no firmware update until done
 BOOT_RESULTS = {0: "done", 1: "not needed", 2: "battery too low", 3: "flash protected", 4: "verify failed"}
 # ZBS243 firmware before TLV 0E (<= 001C) decodes G5 into 164-entry flip arrays without bounds checks
 G5_MAX_FLIPS_ZBS_OLD = 156

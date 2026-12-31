@@ -1380,6 +1380,9 @@ class Coordinator:
             mine = (t.get("info") or {}).get("build")
             if not force and mine and fw["build"] != mine:
                 raise ValueError("this image is for %s, the tag is %s (force to override)" % (fw["build"], mine))
+            if ((t.get("info") or {}).get("bootloader") or {}).get("state") == 3:
+                raise ValueError("the tag's bootloader update did not finish: it has no bootloader to install firmware "
+                                 "with. Update the bootloader first (the tag's Bootloader action)")
             if t.get("power_state") in (proto.POWER_NO_OTA, proto.POWER_EMPTY):
                 raise ValueError("the tag reports its battery as %s; it would refuse the update"
                                  % proto.POWER_STATES[t["power_state"]])
@@ -1871,10 +1874,16 @@ class Coordinator:
                 bl = (t.get("info") or {}).get("bootloader") or {}
                 if not proto.supports(t, "boot_update"):
                     raise ValueError("this tag does not report a bootloader update (identify feature bit 10)")
-                if bl.get("state") != 1:
+                if bl.get("state") not in (1, 3):
                     raise ValueError("the tag reports its bootloader as %s: no update to do" % bl.get("state_text", "unknown"))
-                item = {"kind": "command", "name": "boot_update", "label": "update the bootloader to %s" % bl.get("version"),
-                        "bytes": bytes([proto.CMD_BOOT_UPDATE]).hex()}
+                # test_halt (1-3): firmware built with BOOT_TEST stops the update there, for a power-cut test; others
+                # ignore it
+                halt = int(args.get("test_halt") or 0)
+                if not 0 <= halt <= 3:
+                    raise ValueError("test_halt: 0..3")
+                item = {"kind": "command", "name": "boot_update", "label": "update the bootloader to %s%s" % (
+                    bl.get("version"), " (test: stop at %d)" % halt if halt else ""),
+                        "bytes": (bytes([proto.CMD_BOOT_UPDATE]) + (bytes([halt]) if halt else b"")).hex()}
             elif cmd == "storage":
                 if not proto.supports(t, "storage"):
                     raise ValueError("this tag does not report storage mode (identify feature bit 9)")

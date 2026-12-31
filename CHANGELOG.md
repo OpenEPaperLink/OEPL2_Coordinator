@@ -2,6 +2,14 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.6.1
+
+- **A bootloader update cut short by a power loss** (nRF52811 0246 and later report it as bootloader state 3,
+  "update unfinished"): no firmware is sent to such a tag, since nothing on it could install it, and the tag's
+  Bootloader action finishes the update.
+- `boot_update` takes an optional `test_halt` (1-3), only for test firmware built with BOOT_TEST: it stops the update
+  at a chosen point for a power-cut test.
+
 ## 2.6.0
 
 - **The M3 setup wizard measures the tag** (nRF52811 0245 and later):

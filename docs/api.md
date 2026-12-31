@@ -78,7 +78,9 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 spec/14: write-once; `model` the code printed on the label, `type_name` ≤ 16 plain characters, both sent openly while the
 tag looks for a coordinator), `diag` + optional `seconds` (0-3600, default about a minute: the tag shows its diagnostics
 screen, then its picture again; tags with `supports.diag`, identify feature bit 11), `boot_update` (replace the
-bootloader: tags with `supports.boot_update` whose `info.bootloader.state` is 1), `use_ap` + `ap` (move the tag to that
+bootloader: tags with `supports.boot_update` whose `info.bootloader.state` is 1, or 3 "update unfinished" after a power
+loss, which this finishes; firmware is refused for a tag in state 3; `test_halt` 1-3 is for BOOT_TEST test firmware
+only), `use_ap` + `ap` (move the tag to that
 AP without a scan), `storage` (storage mode, tags with `supports.storage`: the tag confirms, forgets its key, blanks its
 screen and sleeps until its power is removed; the coordinator forgets it at the confirmation), `scan` (look for the strongest AP), `identify`, `reboot`, `unpair`, `measure` (battery now, at
 rest and with the radio on; only for tags that report it: identify feature bit 8), `clean` (redraw the picture on
