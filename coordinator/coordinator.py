@@ -939,6 +939,10 @@ class Coordinator:
             cmdqueue.remove(t, h["id"])
             if h["kind"] == "command":
                 self._command_done(t, h)
+                if h["name"] == "led" and ci.get("led_state") is not None:
+                    # the state in the check-in that acknowledges a pattern is that pattern's (the tag acts on
+                    # the command first): e.g. 3, refused on a low battery. Ignored above while it was pending.
+                    self._led_state(t, ci["led_state"], time.time())
             elif h["kind"] == "firmware":
                 pr = self.progress.pop(mac, None)
                 extra = " (%.1f s, %d requests)" % (time.time() - pr["started"], pr.get("requests", 0)) if pr else ""
@@ -1170,7 +1174,7 @@ class Coordinator:
         d = {
             "mac": t["mac"], "alias": t.get("alias", ""), "name": t.get("alias") or t["mac"], "state": t["state"],
             "status": tagmodel.status(t, eff, pr, now), "hw": t.get("hw"),
-            "hw_name": hw[0] if hw else "unknown", "board": hw[0] if t.get("setup") else tagmodel.board_name(t),
+            "hw_name": tagmodel.hw_name(t), "board": hw[0] if t.get("setup") else tagmodel.board_name(t),
             "type": tagmodel.type_name(t), "setup": (t["setup"].get("phase") if t.get("setup") else None),
             "model": tagmodel.model_view(t),
             "name_on_tag": (t.get("info") or {}).get("name") if proto.supports(t, "name") else None,

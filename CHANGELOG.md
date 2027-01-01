@@ -2,6 +2,14 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.7.2
+
+- **A LED pattern a tag refuses** (on a low battery it acknowledges the pattern and reports LED state 3 in the same
+  check-in) no longer shows as running.
+- **The Hardware column:** a tag whose hardware type the coordinator's table doesn't know is named by the firmware
+  build it announces (identify TLV 0B), not "unknown". The EFR32xG22 build `OEPL_UNI` shows as "Universal SiLabs
+  firmware".
+
 ## 2.7.1
 
 - **A tag of a chip the coordinator doesn't know** needs nothing new in the coordinator: its firmware is checked by

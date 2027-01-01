@@ -53,6 +53,15 @@ class TestBattery(unittest.TestCase):
         self.assertIsNone(tagmodel.signal_view({})["level"])
 
 
+class TestHwName(unittest.TestCase):
+    def test_hw_name(self):
+        self.assertEqual(tagmodel.hw_name({"hw": 1}), proto.HW_TYPES[1][0])  # a known hardware type
+        self.assertEqual(tagmodel.hw_name({"hw": 0x33, "info": {"build": "OEPL_UNI"}}), "Universal SiLabs firmware")
+        self.assertEqual(tagmodel.hw_name({"hw": 0xEE, "info": {"build": "NEW_BOARD"}}), "NEW_BOARD")  # by its build
+        self.assertEqual(tagmodel.hw_name({"hw": 0xEE}), "unknown")
+        self.assertEqual(tagmodel.hw_name({"hw": 1, "setup": {"phase": "probe"}}), "M3 in setup mode")
+
+
 class TestMac(unittest.TestCase):
     def test_validate(self):
         v = tagmodel.validate_new_mac

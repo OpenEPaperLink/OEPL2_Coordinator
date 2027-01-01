@@ -153,6 +153,25 @@ def model_view(t):
     return {"model": code, "type_name": m.get("type_name") or None, "text": d.get("text"), "guesses": d.get("guesses")}
 
 
+# Names for builds whose tags the hardware-type table doesn't know (OEPL2 names a tag by the firmware it announces,
+# identify TLV 0B, not by a hardware type)
+BUILD_NAMES = {"OEPL_UNI": "Universal SiLabs firmware"}
+
+
+def hw_name(t):
+    """What the tag is, for the Hardware column: a known hardware type's name; else its build's (BUILD_NAMES, or the
+    build name itself); else "unknown"."""
+    if t.get("setup"):
+        return "M3 in setup mode"
+    hw = proto.HW_TYPES.get(t.get("hw"))
+    if hw:
+        return hw[0]
+    build = (t.get("info") or {}).get("build")
+    if build:
+        return BUILD_NAMES.get(build, build)
+    return "unknown"
+
+
 def board_name(t):
     """The build a tag identified with; before that, what its JOIN_REQ hwType says."""
     i = t.get("info") or {}

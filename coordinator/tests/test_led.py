@@ -142,6 +142,16 @@ class TestCoordinator(unittest.TestCase):
         self.assertEqual(len(self.led_item()), 1)  # B is still wanted after a boot
         self.assertNotEqual(a["id"], b["id"])
 
+    def test_refused_pattern_is_not_active(self):
+        """A tag on a low battery acknowledges a pattern and reports state 3 in the same check-in: not running."""
+        t = self.c.tag(MAC)
+        self.c.command(MAC, "led", {"flashes": [RED], "seconds": 30})
+        self.checkin(tlv(0x0A, b"\x03"), ack=self.led_item()[0]["seq"])
+        v = self.c.tag_view(t)["led"]
+        self.assertEqual((v["state"]["code"], v["pattern"]["active"], v["pattern"]["pending"]), (3, False, False))
+        self.checkin(flags=proto.CI_BOOT)
+        self.assertFalse(self.led_item())  # not sent again after a reboot
+
     def test_needs_led(self):
         with self.assertRaises(ValueError):
             self.c.command("0000021c0a0b0c12", "led", {"flashes": [RED]})
