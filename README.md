@@ -26,6 +26,17 @@ python3 -m venv .venv
 Open `http://<computer>:8470` and create the first account. Then add an access point and pair a tag:
 **[Getting started](https://github.com/OpenEPaperLink/OEPL2_Protocol/blob/main/docs/getting-started.md)**.
 
+## Docker
+
+```sh
+curl -O https://raw.githubusercontent.com/OpenEPaperLink/OEPL2_Coordinator/main/docker-compose.yml
+docker compose up -d
+```
+
+The image is `ghcr.io/openepaperlink/oepl2-coordinator` (amd64, arm64). Set your time zone in `docker-compose.yml`;
+access points on USB need a Linux host and the USB lines in it. Details, backups and updating:
+[Installing with Docker](https://github.com/OpenEPaperLink/OEPL2_Protocol/blob/main/docs/coordinator.md#installing-with-docker).
+
 Running it as a service, the data folder, backups and updating:
 [The coordinator](https://github.com/OpenEPaperLink/OEPL2_Protocol/blob/main/docs/coordinator.md) in the user guide.
 Windows support is planned.

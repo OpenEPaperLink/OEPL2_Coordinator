@@ -122,6 +122,7 @@ class Migrator:
         self.downloads = {}  # token -> {"blob", "sent", "done", "ip"}
         self.lock = threading.Lock()
         self.web_port = 8470
+        self.public_url = ""  # http://host:port as the network sees this coordinator ("" = worked out per AP)
 
     def view(self):
         with self.lock:
@@ -254,6 +255,12 @@ class Migrator:
                 for t in [t for t, d in self.downloads.items() if d["ip"] == ip]:
                     del self.downloads[t]
 
+    def download_url(self, ip, token):
+        """Where the AP at ip downloads its firmware: the public URL when one is set (a container's own address is
+        not reachable from the network), else the address the route to the AP leaves from."""
+        base = self.public_url or "http://%s:%d" % (local_ip_towards(ip), self.web_port)
+        return "%s/migrate/%s.bin" % (base, token)
+
     def _move(self, job, blob):
         ip = job["ip"]
         self.coord.event(None, "OEPL1 AP %s: moving to OEPL2 (%s)" % (ip, job["firmware"]), kind="ap", level="warn")
@@ -261,7 +268,7 @@ class Migrator:
         d = {"blob": blob, "sent": 0, "done": False, "ip": socket.gethostbyname(ip)}  # only the AP may fetch it
         with self.lock:
             self.downloads[token] = d
-        url = "http://%s:%d/migrate/%s.bin" % (local_ip_towards(ip), self.web_port, token)
+        url = self.download_url(ip, token)
         md5 = hashlib.md5(blob).hexdigest()
 
         # 1. the AP downloads and installs the S3 firmware

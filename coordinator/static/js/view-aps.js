@@ -126,7 +126,7 @@ async function onAct(e, ctx) {
       if (v) { await patch("/api/aps/" + mac, { alias: v.alias }); toast("Renamed."); }
     } else if (act === "move") {
       const v = await formDialog("Connection path of " + ap.name, [{ name: "target", label: "Serial device or socket://host:port", value: ap.path, mono: true,
-        hint: "E.g. /dev/serial/by-id/… for USB, or socket://192.168.1.20:4732 for a TCP-to-UART bridge. The AP keeps its link key." }], "Reconnect");
+        hint: "E.g. /dev/serial/by-id/… or usb:<serial number> for USB (COM3 on Windows), or socket://192.168.1.20:4732 for a TCP-to-UART bridge. The AP keeps its link key." }], "Reconnect");
       if (v) { await patch("/api/aps/" + mac, { target: v.target }); toast("Reconnecting on the new path."); }
     } else if (act === "remove") {
       if (await confirmDialog("Remove " + ap.name + "?", "The coordinator stops using it; its tags look for another AP.", "Remove", true)) {
@@ -216,7 +216,7 @@ function addDialog() {
     <div id="addUsb"><p class="small muted" style="margin-top:0">Connect an ESP32-C6/H2 running the OEPL2 AP firmware over USB. It gets a new link key and a free channel.</p>
       <div id="cands" class="small">Looking for USB-attached APs…</div></div>
     <form id="addManual" class="stack" hidden>
-      <label class="field">Path<input class="input code" name="target" placeholder="/dev/ttyUSB0 or socket://192.168.1.20:4732" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Path<input class="input code" name="target" placeholder="/dev/ttyUSB0, usb:<serial number>, COM3 or socket://192.168.1.20:4732" autocomplete="off" spellcheck="false"></label>
       <label class="field">Name<input class="input" name="name" placeholder="living room" autocomplete="off"></label>
       <label class="field">Link key (32 hex digits)<input class="input code" name="psk" placeholder="leave empty for a new AP" autocomplete="off" spellcheck="false">
         <span class="small muted">Leave it empty for an AP without a key: over USB it gets one directly; over the network or a UART it can be

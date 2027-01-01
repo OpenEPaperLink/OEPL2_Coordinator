@@ -5,6 +5,7 @@ PSK-authenticated AES-CCM records, reconnects, keepalive. Also USB provisioning 
 import logging
 import os
 import queue
+import re
 import socket
 import struct
 import threading
@@ -132,7 +133,7 @@ class TcpStream:
 
 class SerialStream:
     def __init__(self, path):
-        self.s = serial.Serial(path, 115200, timeout=0.5)
+        self.s = serial.Serial(resolve_port(path), 115200, timeout=0.5)
 
     def read(self):
         d = self.s.read(1)
@@ -167,9 +168,11 @@ def parse_target(target):
             return "tcp", (host, p)
     if t.startswith("serial:"):
         t = t[7:]
-    if t.startswith("/dev/") and len(t) > 5 and "\0" not in t:
+    if "\0" not in t and ((t.startswith("/dev/") and len(t) > 5) or re.fullmatch(r"usb:[0-9A-Za-z:_.-]{1,64}", t)
+                           or re.fullmatch(r"COM[0-9]{1,3}", t, re.I)):
         return "serial", t
-    raise ValueError("target must be a serial device (/dev/...), socket://host:port or tcp://host:port")
+    raise ValueError("target must be a serial device (/dev/..., usb:<serial number>, COMn), socket://host:port or "
+                     "tcp://host:port")
 
 
 def normalize_target(target):
@@ -527,7 +530,56 @@ def usb_config_get(path, timeout=3):
     return parse_config_info(_usb_request(path, L_CONFIG_GET, b"", L_CONFIG_INFO, timeout))
 
 
+# ---- USB ports of ESP32 APs --------------------------------------------------------------------------------------
+# An AP on USB is kept by a name that stays when it is plugged into another port: on Linux its /dev/serial/by-id path
+# (the serial number is in it), elsewhere (Windows, macOS, a container without /dev/serial) `usb:<serial number>`.
+# Both are looked up when the port is opened, so an aps.json written on a Linux host also works in a container that
+# only has /dev/ttyACM* (given with --device).
+BY_ID = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_"
+ESP_USB = (0x303A, 0x1001)  # Espressif's USB serial/JTAG unit (ESP32-C6, -H2, -S3, ...)
+
+
+def _esp_comports():
+    """{serial number: device} of the ESP32 USB serial/JTAG units pyserial sees."""
+    from serial.tools import list_ports
+    return {p.serial_number: p.device for p in list_ports.comports()
+            if (p.vid, p.pid) == ESP_USB and p.serial_number}
+
+
 def usb_ports():
-    """Serial ports that look like ESP32 USB serial/JTAG units (C6, H2, ...)."""
+    """Serial ports that look like ESP32 USB serial/JTAG units (C6, H2, ...), by the name they are kept under."""
     import glob
-    return sorted(glob.glob("/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*"))
+    by_id = sorted(glob.glob(BY_ID + "*"))
+    if by_id:
+        return by_id
+    try:
+        return ["usb:" + sn for sn in sorted(_esp_comports())]
+    except Exception:  # noqa: BLE001 - no way to list ports here
+        return []
+
+
+def usb_serial(port):
+    """The USB serial number in a port's name (the chip's MAC), or None."""
+    if port.startswith("usb:"):
+        return port[4:]
+    if port.startswith(BY_ID):
+        return port[len(BY_ID):].replace("-if00", "")
+    return None
+
+
+def same_port(a, b):
+    """Do two port names mean the same device (a by-id path and usb:<serial> of one AP do)?"""
+    sa, sb = usb_serial(a), usb_serial(b)
+    return a == b or (sa is not None and sa == sb)
+
+
+def resolve_port(port):
+    """The device to open for a port name: usb:<serial> or a by-id path that isn't there (a container) is looked up
+    by its serial number; anything else as it is."""
+    sn = usb_serial(port)
+    if sn is None or (port.startswith("/dev/") and os.path.exists(port)):
+        return port
+    dev = _esp_comports().get(sn)
+    if not dev:
+        raise ConnectionError("no USB device with serial number %s" % sn)
+    return dev

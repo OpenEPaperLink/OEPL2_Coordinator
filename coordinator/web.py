@@ -25,17 +25,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def main():
+    # every option can also come from the environment (OEPL2_HOST, ...), e.g. in a container
+    env = os.environ.get
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--port", type=int, default=8470)
-    ap.add_argument("--channel", type=int, choices=proto.CHANNELS)
-    ap.add_argument("--data", default=os.path.join(os.path.dirname(HERE), "data"))
+    ap.add_argument("--host", default=env("OEPL2_HOST", "0.0.0.0"))
+    ap.add_argument("--port", type=int, default=int(env("OEPL2_PORT", "8470")))
+    ap.add_argument("--channel", type=int, choices=proto.CHANNELS,
+                    default=int(env("OEPL2_CHANNEL")) if env("OEPL2_CHANNEL") else None)
+    ap.add_argument("--data", default=env("OEPL2_DATA", os.path.join(os.path.dirname(HERE), "data")))
+    ap.add_argument("--public-url", default=env("OEPL2_PUBLIC_URL", ""),
+                    help="how other devices reach this coordinator, e.g. http://192.168.1.10:8470: needed behind NAT or "
+                         "a port mapping (Docker); an OEPL1 AP downloads its OEPL2 firmware from it. Default: the "
+                         "address the AP is reached from, and --port")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
     debugbundle.install()  # recent log lines for debug bundles, wherever stdout goes
     coord = Coordinator(a.data, a.channel)
     coord.migrator.web_port = a.port  # an OEPL1 AP downloads its OEPL2 firmware from this port
+    coord.migrator.public_url = a.public_url.rstrip("/")  # ... or from this address
     coord.side.start()
     auth = Auth(a.data)
     if auth.needs_setup():

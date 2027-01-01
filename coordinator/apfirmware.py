@@ -302,7 +302,8 @@ def _esptool(args, timeout=180, progress=None):
 
 def detect(port):
     """Ask the ROM bootloader which chip this is (resets the device into download mode and back)."""
-    rc, out = _esptool(["--port", port, "--before", "default-reset", "--after", "hard-reset", "chip-id"], timeout=40)
+    import aplink  # (the port name: a by-id path or usb:<serial>)
+    rc, out = _esptool(["--port", aplink.resolve_port(port), "--before", "default-reset", "--after", "hard-reset", "chip-id"], timeout=40)
     text = "\n".join(out)
     m = re.search(r"Chip (?:type|is):?\s*(ESP32-[A-Z0-9]+)", text)
     if rc != 0 or not m:
@@ -315,6 +316,7 @@ def detect(port):
 
 def flash_full(port, chip, blob, progress=None):
     """Write a full image from offset 0 (erases what lies under it, NVS included: the AP needs provisioning)."""
+    import aplink
     fd, path = tempfile.mkstemp(prefix="oepl2-ap-", suffix=".bin")
     with os.fdopen(fd, "wb") as f:
         f.write(blob)
@@ -323,7 +325,7 @@ def flash_full(port, chip, blob, progress=None):
             m = re.search(r"\(\s*(\d+)\s*%\)|(\d+)\s*%", line)
             if progress and m:
                 progress(int(m.group(1) or m.group(2)), line)
-        rc, out = _esptool(["--chip", ESP_CHIPS[chip], "--port", port, "-b", "460800", "--before", "default-reset",
+        rc, out = _esptool(["--chip", ESP_CHIPS[chip], "--port", aplink.resolve_port(port), "-b", "460800", "--before", "default-reset",
                             "--after", "hard-reset", "write-flash", "--flash-mode", "dio", "--flash-size", "4MB",
                             "0x0", path], timeout=240, progress=prog)
     finally:

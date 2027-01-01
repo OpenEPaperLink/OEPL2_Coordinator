@@ -182,7 +182,7 @@ class Coordinator:
         for mac, cfg in aps.items():
             if not cfg.get("target"):
                 continue
-            if cfg["target"].startswith("serial:") and cfg["target"][7:] in self.usb_busy:
+            if cfg["target"].startswith("serial:") and any(aplink.same_port(cfg["target"][7:], p) for p in self.usb_busy):
                 continue  # being flashed over USB: its link stays down until that is done
             link = self.links.get(mac)
             if link and link.target != cfg["target"]:  # moved to another path: reconnect there
@@ -1849,11 +1849,12 @@ class Coordinator:
             if (cfg.get("target") or "").startswith("serial:"):
                 regs[cfg["target"][7:]] = m
         for port in aplink.usb_ports():
-            d = {"port": port, "usb_mac": port.rsplit("_", 1)[-1].replace("-if00", ""),
+            d = {"port": port, "usb_mac": aplink.usb_serial(port) or port,
                  "flash": self.usb_busy.get(port) or self.usb_done.get(port)}
-            if port in regs:
-                l = self.links.get(regs[port])
-                d.update(state="registered", mac=regs[port], name=self.ap_name(regs[port]),
+            reg = next((m for p, m in regs.items() if aplink.same_port(p, port)), None)
+            if reg:
+                l = self.links.get(reg)
+                d.update(state="registered", mac=reg, name=self.ap_name(reg),
                          chip=l.chip if l else None, fw="%04x" % l.fw if l and l.fw else None)
             elif port in self.usb_busy:
                 d.update(state="flashing")
@@ -1879,7 +1880,8 @@ class Coordinator:
         st = self.usb_busy[port] = {"state": "detecting", "percent": 0, "line": "", "error": None, "file": e["file"],
                                     "started": time.time()}
         with self.lock:
-            reg = next((m for m, c in self.ap_cfg.items() if c.get("target") == "serial:" + port), None)
+            reg = next((m for m, c in self.ap_cfg.items() if (c.get("target") or "").startswith("serial:")
+                        and aplink.same_port(c["target"][7:], port)), None)
             if reg and reg in self.links:
                 self.links.pop(reg).stop()  # free the port; _load_aps leaves it alone while usb_busy has it
         self.event(None, "USB %s: flashing %s" % (port.rsplit("/", 1)[-1], e["file"]), kind="ap")
@@ -2191,7 +2193,7 @@ class Coordinator:
                 pass
         out = []
         for port in aplink.usb_ports():
-            if "serial:" + port in busy:
+            if any(b.startswith("serial:") and aplink.same_port(b[7:], port) for b in busy):
                 continue
             try:
                 i = aplink.usb_config_get(port, timeout=1.5)

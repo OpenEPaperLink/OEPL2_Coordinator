@@ -1,0 +1,31 @@
+# The OEPL2 coordinator with Docker Compose: `docker compose up -d`, then open http://<this computer>:8470.
+# Updating: `docker compose pull && docker compose up -d`. README.md ("Docker") explains the options.
+services:
+  oepl2:
+    image: ghcr.io/openepaperlink/oepl2-coordinator:latest
+    container_name: oepl2-coordinator
+    restart: unless-stopped
+    # Host networking (Linux): the coordinator has the computer's own address, so nothing else is needed.
+    network_mode: host
+    # Without host networking (Docker Desktop on Windows or macOS): remove network_mode, and uncomment `ports` and
+    # OEPL2_PUBLIC_URL below (how the network reaches the coordinator: an OEPL1 access point that is moved to OEPL2
+    # downloads its firmware from there).
+    # ports:
+    #   - "8470:8470"
+    environment:
+      TZ: "Europe/Amsterdam"   # quiet hours follow local time
+      # OEPL2_PUBLIC_URL: "http://192.168.1.10:8470"
+    volumes:
+      - oepl2-data:/data       # tag keys, users, pictures, firmware: back this up
+      # Access points on USB (Linux hosts only). An ESP32 AP comes back as a new device after a reset (a firmware
+      # update over USB), so give the container /dev and the right to open USB serial devices (ttyACM: 166, ttyUSB:
+      # 188), rather than one fixed device. The coordinator finds its APs by serial number.
+      # - /dev:/dev
+    # device_cgroup_rules:
+    #   - "c 166:* rmw"
+    #   - "c 188:* rmw"
+    # group_add:
+    #   - dialout              # or the group of your serial devices (ls -l /dev/ttyACM0)
+
+volumes:
+  oepl2-data:
