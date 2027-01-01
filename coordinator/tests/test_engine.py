@@ -359,3 +359,19 @@ class TestRemoveAllFirmware(Base):
         self.c.state["oepl1"]["0000027700112233"]["migration"]["state"] = "cancelled"
         self.assertEqual(self.c.remove_all_firmware(), (1, 0))
         self.assertEqual(self.c.tagfw.list(), [])
+
+
+class TestReportedImage(Base):
+    def test_no_image_stored_after_pairing_again(self):
+        # the tag shows image 7; after UNPAIR and pairing again it reports (TLV 12) that it has no image stored
+        self.checkin(image_id=7)
+        self.assertEqual(self.c.state["tags"][MAC]["image_id"], 7)
+        self.checkin(image_id=0)
+        self.assertEqual(self.c.state["tags"][MAC]["image_id"], 0)
+
+    def test_a_checkin_without_tlv12_changes_nothing(self):
+        self.checkin(image_id=7)
+        self.ctr += 1
+        body = bytes([0]) + tlv(0x10, struct.pack("<Hb", 2900, 21))  # battery only: no image TLV
+        self.c._on_event(self.l1, aplink.E_CHECKIN, ev_checkin(MAC, self.ctr, body + CAPS))
+        self.assertEqual(self.c.state["tags"][MAC]["image_id"], 7)

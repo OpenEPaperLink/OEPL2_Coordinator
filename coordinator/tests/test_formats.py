@@ -48,7 +48,8 @@ class TestFirmwareChips(unittest.TestCase):
         self.assertEqual(proto.fw_chip("oepl2-88mz100-M2_88MZ_75_BWR"), "88mz100")
         self.assertEqual(proto.fw_chip("oepl2-zbs243-M2_ZBS_29_SSDVAR_BWR"), "zbs243")
         self.assertEqual(proto.fw_chip(None), "zbs243")
-        self.assertEqual(proto.fw_chip("oepl2-unknown-X"), "zbs243")
+        self.assertEqual(proto.fw_chip("oepl2-efr32bg22-SOLUM_M3_BWR_29"), "efr32bg22")  # a chip new to us: as named
+        self.assertEqual(proto.fw_chip("something-else"), "zbs243")
 
     def test_arm_image(self):
         self.assertEqual(proto.parse_fw(arm_image(), "88mz100"), {"build": "M2_88MZ_75_BWR", "version": 1})
@@ -219,3 +220,29 @@ class TestButtons(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import os  # noqa: E402
+
+
+class TestNewChip(unittest.TestCase):
+    """A tag type the coordinator has never heard of: everything it needs comes from the tag (identify)."""
+
+    def img(self, size=4096):
+        b = bytearray(os.urandom(size))
+        m = b"OEPL2-FW/SOLUM_M3_BWR_29/0002\0"
+        b[1000:1000 + len(m)] = m
+        return bytes(b)
+
+    def test_generic_checks(self):
+        self.assertEqual(proto.parse_fw(self.img(), "efr32bg22"), {"build": "SOLUM_M3_BWR_29", "version": 2})
+        with self.assertRaisesRegex(ValueError, "at most"):
+            proto.parse_fw(self.img(8192), "efr32bg22", most=4096)
+        with self.assertRaisesRegex(ValueError, "marker"):
+            proto.parse_fw(os.urandom(4096).replace(b"OEPL2-FW/", b"x" * 9), "efr32bg22")
+        with self.assertRaisesRegex(ValueError, "too small"):
+            proto.parse_fw(self.img(100), "efr32bg22")
+
+    def test_library_takes_a_named_file(self):
+        import tagfirmware
+        self.assertEqual(tagfirmware.detect(self.img(), "oepl2-efr32bg22-SOLUM_M3_BWR_29-0002.bin")["chip"], "efr32bg22")

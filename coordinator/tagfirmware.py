@@ -33,7 +33,9 @@ NAME = re.compile(r"^oepl2-([a-z0-9]+)-([A-Za-z0-9_]+)-([0-9A-Fa-f]{4})\.bin$")
 def detect(blob, name=""):
     """Bytes -> {"chip", "build", "version"}; raises ValueError for anything that isn't OEPL2 tag firmware."""
     m = NAME.match(os.path.basename(name))
-    chips = [m.group(1)] if m and m.group(1) in proto.FW_CHIPS else list(proto.FW_CHIPS)
+    # a file named for a chip is checked for that chip, known or not (unknown: the generic checks, proto.parse_fw);
+    # an unnamed upload is tried against the chips this coordinator knows
+    chips = [m.group(1)] if m else list(proto.FW_CHIPS)
     errors = []
     for chip in chips:
         try:

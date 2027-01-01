@@ -2,6 +2,14 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.7.1
+
+- **A tag of a chip the coordinator doesn't know** needs nothing new in the coordinator: its firmware is checked by
+  what every OEPL2 image carries (the marker and the build) and by the largest image the tag says it takes (identify
+  TLV 18, FW_MAX). Without FW_MAX such a tag is offered no firmware. Its chip comes from its OTA type
+  (`oepl2-<chip>-<build>`); it is no longer taken for a ZBS243. First used by the EFR32xG22 tag.
+- **A tag that reports no image stored** (after unpairing and pairing again) no longer shows its old picture.
+
 ## 2.7.0
 
 - **Typing a pairing code:** the dash appears as soon as a group of four is complete.

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
 """OEPL2 frame formats and crypto (the OEPL2_Protocol repository, spec/). Pure functions, no I/O."""
 import os
+import re
 import struct
 
 from cryptography.exceptions import InvalidTag
@@ -67,15 +68,31 @@ FW_CHIPS = {
 }
 
 
+CHIP_NAME = re.compile(r"^[a-z0-9]{2,24}$")
+FW_GENERIC_MIN = 256
+
+
 def fw_chip(ota_type):
-    """Identify TLV 08 'oepl2-<chip>-<build>' -> chip name; zbs243 for tags that predate it or send another form."""
+    """Identify TLV 08 'oepl2-<chip>-<build>' -> chip name, whatever the chip (a coordinator needn't know it: see
+    parse_fw); zbs243 for tags that predate the TLV or send another form."""
     parts = (ota_type or "").split("-", 2)
-    return parts[1] if len(parts) == 3 and parts[0] == "oepl2" and parts[1] in FW_CHIPS else "zbs243"
+    return parts[1] if len(parts) == 3 and parts[0] == "oepl2" and CHIP_NAME.match(parts[1]) else "zbs243"
 
 
-def parse_fw(blob, chip="zbs243"):
-    """An OEPL2 tag firmware image -> {"build", "version"}; raises ValueError for anything else."""
-    c = FW_CHIPS[chip]
+def parse_fw(blob, chip="zbs243", most=None):
+    """An OEPL2 tag firmware image -> {"build", "version"}; raises ValueError for anything else.
+
+    Every image: the OEPL2-FW/<build>/<version> marker, and at most `most` bytes (the tag's identify TLV 18 FW_MAX)
+    when given. A chip this coordinator knows (FW_CHIPS) gets its own checks too (size range, reset vector); one it
+    doesn't know, only the generic ones: a new tag type needs nothing new here, the tag says what it takes and
+    checks the image itself before it applies it (spec/10)."""
+    if most and len(blob) > most:
+        raise ValueError("%d bytes: this tag takes firmware images of at most %d bytes" % (len(blob), most))
+    c = FW_CHIPS.get(chip)
+    if c is None:
+        if len(blob) < FW_GENERIC_MIN:
+            raise ValueError("size %d: too small for a firmware image" % len(blob))
+        return _fw_marker(blob)
     if len(blob) < c["min"] or len(blob) > c["max"]:
         raise ValueError("size %d: a %s image is %d..%d bytes" % (len(blob), chip, c["min"], c["max"]))
     if chip == "zbs243":
@@ -88,6 +105,11 @@ def parse_fw(blob, chip="zbs243"):
             raise ValueError("initial stack pointer %08x is not in SRAM: not an ARM image for %s" % (sp, chip))
         if not reset & 1 or not c["base"] <= reset < c["base"] + min(len(blob), c["code"]):
             raise ValueError("reset vector %08x is not a Thumb address inside the image" % reset)
+    return _fw_marker(blob)
+
+
+def _fw_marker(blob):
+    """The OEPL2-FW/<build>/<version> marker every OEPL2 tag image carries -> {"build", "version"}."""
     i = blob.find(b"OEPL2-FW/")
     if i < 0:
         raise ValueError("no OEPL2-FW marker: not an OEPL2 tag firmware (fw >= 0006)")
@@ -298,6 +320,7 @@ def parse_checkin(body, prev=None):
            "tag_rssi": struct.unpack("b", g[:1])[0] if len(g) >= 1 else prev.get("tag_rssi"),
            "tag_lqi": g[1] if len(g) >= 2 else prev.get("tag_lqi"),
            "image_id": struct.unpack("<I", i[:4])[0] if len(i) >= 4 else (prev.get("image_id") or 0),
+           "image_reported": len(i) >= 4,  # TLV 12 in this check-in: 0 then means the tag has no image stored
            "fw": struct.unpack("<H", f[:2])[0] if len(f) >= 2 else prev.get("fw"),
            "ack_seq": struct.unpack("<H", a[:2])[0] if len(a) >= 2 else prev.get("last_ack_seq", 0),
            "epd_fault": [n for bit, n in EPD_FAULTS.items() if epd & bit],

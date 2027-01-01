@@ -921,6 +921,8 @@ class Coordinator:
         self._queue_progress(t, ci, sent_seq)
         if ci["image_id"] and ci["image_id"] != t.get("image_id"):
             t["image_id"] = ci["image_id"]
+        elif ci.get("image_reported") and not ci["image_id"] and t.get("image_id"):
+            t["image_id"] = 0  # the tag says it has no image stored (e.g. after UNPAIR and pairing again): none shown
         if t.get("setup"):
             self.setup.on_checkin(t, ci)  # may forget the session
             return
@@ -1429,10 +1431,12 @@ class Coordinator:
         with self.lock:
             t = self._paired(mac)
             self._no_flash(t, "firmware updates")
-            fw = proto.parse_fw(blob, proto.fw_chip((t.get("info") or {}).get("ota_type")))
-            most = (t.get("info") or {}).get("fw_max")
-            if most and len(blob) > most:  # (forced or not: the tag has no room for it)
-                raise ValueError("%d bytes: this tag takes firmware images of at most %d bytes" % (len(blob), most))
+            info = t.get("info") or {}
+            chip = proto.fw_chip(info.get("ota_type"))
+            if chip not in proto.FW_CHIPS and not info.get("fw_max"):
+                raise ValueError("this tag's chip (%s) is new to this coordinator and the tag doesn't say how large an "
+                                 "image it takes (identify TLV 18 FW_MAX): no firmware can be sent to it" % chip)
+            fw = proto.parse_fw(blob, chip, info.get("fw_max"))  # (forced or not: a bigger image doesn't fit the tag)
             mine = (t.get("info") or {}).get("build")
             if not force and mine and fw["build"] != mine:
                 raise ValueError("this image is for %s, the tag is %s (force to override)" % (fw["build"], mine))
@@ -1645,8 +1649,10 @@ class Coordinator:
         i = t.get("info") or {}
         if t["state"] != "paired" or not i.get("build") or (i.get("segments") and not i.get("eeprom") and not i.get("fw_max")):
             return None  # (a segmented tag without flash and FW_MAX has nowhere to receive firmware)
+        if proto.fw_chip(i.get("ota_type")) not in proto.FW_CHIPS and not i.get("fw_max"):
+            return None  # a chip new to this coordinator: only with the tag's own limit (FW_MAX)
         e = self.tagfw.newest(i["build"], proto.fw_chip(i.get("ota_type")), repo_only)
-        if not e or (t.get("fw") is not None and e["version"] <= t["fw"]):
+        if not e or (t.get("fw") is not None and e["version"] <= t["fw"]) or (i.get("fw_max") and e["size"] > i["fw_max"]):
             return None
         return {"id": e["id"], "version": "%04X" % e["version"], "name": e["name"],
                 "blocked": tagfirmware.check(e, self.ap_versions())}
