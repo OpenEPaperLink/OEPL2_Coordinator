@@ -31,6 +31,10 @@ CMD_SETUP = 16                  # op step args (m3setup.py)
 CMD_LABEL = 17                  # op step args: the infopage's label block (feature bit 12)
 CMD_NAME = 18                   # name(0-20): the tag's own name, printable ASCII (feature bit 13, spec/06)
 CMD_SEGMENTS = segments.CMD_SEGMENTS  # 19: id(4) digits(n) icons(2): a segmented display (feature bit 14, segments.py)
+CMD_BATTERY = 20                # type: the kind of battery, kept by the tag (identify TLV 19, spec/06)
+# Battery types (spec/06 "Battery type"): what the tag's thresholds are for
+BATTERY_TYPES = {0: "primary cells", 1: "NiMH"}
+BATTERY_TYPE_TEXT = {0: "not rechargeable: alkaline, lithium or coin cells", 1: "rechargeable, 1.2 V a cell"}
 NAME_MAX = 20
 JOIN_FLAG_MODEL = 0x04          # JOIN_REQ flags bit 2: the 10-byte model code from the label follows
 CMD_NONE, CMD_IMAGE, CMD_UNPAIR, CMD_REBOOT, CMD_CHANNEL, CMD_USE_AP, CMD_IDENTIFY, CMD_SCAN = 0, 1, 2, 3, 4, 5, 6, 7
@@ -360,7 +364,7 @@ def cap_names(caps):
 IDENT_TYPES = {1: "hw_type", 2: "fw", 3: "size", 4: "layout", 5: "colors", 6: "formats", 7: "transfer", 8: "ota_type",
                9: "ota_url", 10: "features", 11: "build", 12: "eeprom", 13: "nfc", 14: "g5_max_flips",
                15: "refresh", 16: "buttons", 17: "led", 18: "power", 19: "bootloader", 20: "setup_report", 21: "model",
-               22: "name", 23: "segments", 24: "fw_max"}
+               22: "name", 23: "segments", 24: "fw_max", 25: "battery_types", 26: "energy"}
 BOOT_STATES = {0: "current", 1: "update possible", 2: "unknown bootloader",
                3: "update unfinished"}  # 3: page 0 is the stub (power lost mid-update): no firmware update until done
 BOOT_RESULTS = {0: "done", 1: "not needed", 2: "battery too low", 3: "flash protected", 4: "verify failed"}
@@ -400,6 +404,32 @@ def supports(t, feature):
     return since is not None and fw_chip(i.get("ota_type")) == "zbs243" and (t.get("fw") or 0) >= since
 
 
+def parse_battery_types(v):
+    """Identify TLV 19: current entryLen, then per type: type capacity(2, mAh) low(2) noUpdate(2) empty(2), mV.
+    {current, types: [{type, name, capacity_mah, low_mv, no_update_mv, empty_mv}]} or None."""
+    if len(v) < 2 or v[1] < 9:
+        return None
+    types = []
+    for i in range(2, len(v) - v[1] + 1, v[1]):
+        ty, cap, low, nou, empty = struct.unpack_from("<BHHHH", v, i)
+        types.append({"type": ty, "name": BATTERY_TYPES.get(ty, "type %d" % ty), "capacity_mah": cap or None,
+                      "low_mv": low, "no_update_mv": nou, "empty_mv": empty})
+    return {"current": v[0], "types": types} if types else None
+
+
+def parse_energy(v):
+    """Identify TLV 1A: perKB(2, uC) image(2, uC) n, then n x mode refresh(2, 0.1 mC).
+    {per_kb_uC, image_uC, refresh_mC: {mode: mC}} or None."""
+    if len(v) < 5 or len(v) < 5 + 3 * v[4]:
+        return None
+    per_kb, image = struct.unpack_from("<HH", v, 0)
+    refresh = {}
+    for i in range(v[4]):
+        mode, q = struct.unpack_from("<BH", v, 5 + 3 * i)
+        refresh[str(mode)] = q / 10  # (str: the state file is JSON)
+    return {"per_kb_uC": per_kb, "image_uC": image, "refresh_mC": refresh}
+
+
 def parse_ident(blob):
     """TLV identify packet -> dict. Unknown types are kept as hex under their number (forward compatible)."""
     out, o = {}, 0
@@ -429,6 +459,14 @@ def parse_ident(blob):
                                "rx_buffers": v[4]}
         elif t == 24 and len(v) >= 4:  # FW_MAX: the largest firmware image the tag takes (spec/07, /10)
             out["fw_max"] = struct.unpack("<I", v[:4])[0]
+        elif t == 25:  # BATTERY: the battery type in use and the ones the tag takes (spec/07, /06)
+            bt = parse_battery_types(v)
+            if bt:
+                out["battery_types"] = bt
+        elif t == 26:  # ENERGY: what pictures cost (spec/07 "Energy estimates")
+            en = parse_energy(v)
+            if en:
+                out["energy"] = en
         elif t == 23:  # SEGMENTS: a segmented display's digits, rows and icons (segments.py)
             lay = segments.parse_desc(v)
             if lay:

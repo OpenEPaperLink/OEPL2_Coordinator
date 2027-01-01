@@ -57,7 +57,7 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 |---|---|---|
 | `GET /api/tags` | | `[Tag]` |
 | `GET /api/tags/{mac}` | | `Tag` |
-| `PATCH /api/tags/{mac}` | `{alias?, interval?, refresh?, clear_after?, clean_every_h?}` | interval 5..1800 s (`POST .../settings` is the same). `alias` is also sent to a tag with `supports.name` as its own name (command NAME, spec/06: cut to the tag's `info.name_max`, other characters as `?`); a tag that has a name while `alias` is empty gives it its name at pairing or identify. The tag's view has `name_on_tag` (what the tag holds, from its identify). Refresh (tags with identify TLV 0F): `refresh` the default choice `auto`/`best`/`fastest`/`preview`/`mode:<id>`, `clear_after` a lower burn-in limit (0 = the tag's own, ..255), `clean_every_h` a cleaning REDRAW when the last clearing refresh is older (0 = never) |
+| `PATCH /api/tags/{mac}` | `{alias?, interval?, refresh?, clear_after?, clean_every_h?, battery_type?, battery_capacity_mah?}` | interval 5..1800 s (`POST .../settings` is the same). `alias` is also sent to a tag with `supports.name` as its own name (command NAME, spec/06: cut to the tag's `info.name_max`, other characters as `?`); a tag that has a name while `alias` is empty gives it its name at pairing or identify. The tag's view has `name_on_tag` (what the tag holds, from its identify). Refresh (tags with identify TLV 0F): `refresh` the default choice `auto`/`best`/`fastest`/`preview`/`mode:<id>`, `clear_after` a lower burn-in limit (0 = the tag's own, ..255), `clean_every_h` a cleaning REDRAW when the last clearing refresh is older (0 = never). Battery (tags with identify TLV 19): `battery_type` one of the types the tag lists (0 primary cells, 1 NiMH): queued as BATTERY (spec/06), then IDENTIFY, so the tag's new type shows at once; the tag keeps it and announces it at every identify (it is the setting, also after pairing again). `battery_capacity_mah` for the battery-life estimate only (0: the tag's own figure, if any) |
 | `POST /api/tags/{mac}/code` | `{code, model?, type_name?}` | pairing code shown on the tag, `xxxx-xxxx-xxxx-xxxx` (the 16th letter is a check letter). An M3 with `supports.label` and no label info: `model` (the label's model code, e.g. `EL075H3BRA`) and `type_name` (≤ 16 plain characters) are written to it once paired |
 | `POST /api/tags/{mac}/command` | `{cmd, ...}` | see commands; answers `{ok, item: {id, name, label}}` for queued ones |
 | `GET /api/tags/{mac}/queue` | | `[QueueItem]` |
@@ -143,6 +143,15 @@ the first record. The result arrives with the tag's next check-in (`nfc_info.res
                 "cost": {"avg_uA": 1.39, "mah_per_year": 12.2, "percent_cr2450": 2.0}}},  // cost: only with the tag's energy model (info.energy)
   "power": {"sleep_uA": 1.9, "checkin_uC": 120.0,           // identify TLV 12 (null without): the tag's own energy use
             "baseline": {"avg_uA": 5.9, "mah_per_year": 51.7}},   // at its effective interval
+  "battery_type": {"current": 1, "name": "NiMH", "pending": null,    // identify TLV 19 (null without); pending: a BATTERY queued
+                   "types": [{"type": 0, "name": "primary cells", "text": "...", "capacity_mah": null, "low_mv": 2450,
+                              "no_update_mv": 2200, "empty_mv": 2000}, ...],
+                   "capacity_mah": 1900, "tag_capacity_mah": null},   // the user's figure; the tag's for its type
+  "energy": {"avg_uA": 8.45, "mah_per_year": 74.1,       // battery-life estimate (led.estimate; null without TLV 12):
+             "parts": {"checkins_uA": 5.73, "pictures_uA": 2.72},   // TLV 12 at the effective interval; pictures (TLV 1A)
+             "pictures_per_day": 4.0, "picture_mC": 58.7,  // over the last 14 days (a segmented tag's content counts)
+             "refresh_known": true, "energy": {...},      // false: the tag's TLV 1A has no refresh for the mode used
+             "capacity_mah": 1900, "months": 307.8},      // months: null without a capacity. LED patterns not counted
   "buttons": [1, 2],          // identify TLV 10: the buttons the tag has (null: not reported)
   "fw_update": {"id": "3f2a…", "version": "0020", "name": "oepl2-zbs243-M2_ZBS_29_SSDVAR_BWR-0020.bin",
                 "blocked": null},   // newer firmware in the library for this tag's build; blocked = why not yet (requires)

@@ -12,6 +12,7 @@ Command bytes: `0C time(2) flash*n`, flash = `r<<4|g  b<<4|on  pause`.
 - n = 0 or time = 0: the LED off.
 """
 import math
+import time
 import struct
 
 CMD_LED = 12
@@ -75,6 +76,43 @@ def baseline(power, interval_s):
         return None
     ua = power["sleep_uA"] + power["checkin_uC"] / interval_s
     return {"avg_uA": round(ua, 2), "mah_per_year": round(ua * HOURS_PER_YEAR / 1000, 1)}
+
+
+PICTURE_DAYS = 14  # the pictures a tag got in this many days make its pictures per day
+
+
+def estimate(power, energy, interval_s, pictures, paired_at, refresh_mode, capacity_mah, now=None):
+    """Battery-life estimate from what the tag says it uses (identify TLV 12, TLV 1A; spec/07 "Energy estimates")
+    and what it got lately: {avg_uA, parts: {checkins_uA, pictures_uA}, pictures_per_day, picture_mC,
+    refresh_known, mah_per_year, capacity_mah, months} or None without TLV 12. LED patterns are not in it (they
+    run for a while, not always: the LED dialog has their cost)."""
+    base = baseline(power, interval_s)
+    if not base:
+        return None
+    now = now or time.time()
+    recent = [p for p in pictures or [] if now - p[0] < PICTURE_DAYS * 86400]
+    # over the days the tag was here, at least one (a tag paired this morning has not had a day yet)
+    days = max(1.0, min(PICTURE_DAYS, (now - (paired_at or now)) / 86400))
+    per_day = len(recent) / days
+    out = {"avg_uA": base["avg_uA"], "parts": {"checkins_uA": base["avg_uA"], "pictures_uA": None},
+           "pictures_per_day": round(per_day, 1), "picture_mC": None, "refresh_known": False, "energy": energy}
+    if energy:
+        kb = sum(p[1] for p in recent) / len(recent) / 1024 if recent else 0
+        uc = energy["image_uC"] + energy["per_kb_uC"] * kb
+        ref = energy["refresh_mC"].get(str(refresh_mode if refresh_mode is not None else 0))
+        if ref is None and len(energy["refresh_mC"]) == 1:  # one mode known: that one
+            ref = next(iter(energy["refresh_mC"].values()))
+        if ref is not None:
+            uc += ref * 1000
+            out["refresh_known"] = True
+        pic_ua = per_day * uc / 86400
+        out["picture_mC"] = round(uc / 1000, 2)
+        out["parts"]["pictures_uA"] = round(pic_ua, 2)
+        out["avg_uA"] = round(base["avg_uA"] + pic_ua, 2)
+    out["mah_per_year"] = round(out["avg_uA"] * HOURS_PER_YEAR / 1000, 1)
+    out["capacity_mah"] = capacity_mah
+    out["months"] = round(capacity_mah * 1000 / out["avg_uA"] / 24 / 30.44, 1) if capacity_mah and out["avg_uA"] else None
+    return out
 
 
 def pause_byte(ms):

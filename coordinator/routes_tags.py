@@ -74,6 +74,9 @@ def setup(app, ctx):
             if any(k in b for k in ("refresh", "clear_after", "clean_every_h")):
                 c.set_refresh(t["mac"], choice=b.get("refresh"), clear_after=b.get("clear_after"),
                               clean_every_h=b.get("clean_every_h"))
+            if "battery_type" in b or "battery_capacity_mah" in b:
+                c.set_battery(t["mac"], b.get("battery_type"), b.get("battery_capacity_mah"),
+                              "battery_capacity_mah" in b)
         except (TypeError, ValueError) as e:
             return err(str(e))
         return ok(tag=view(t["mac"]))

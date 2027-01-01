@@ -557,6 +557,7 @@ class Coordinator:
         elif et == aplink.E_ASSOC:
             n = struct.unpack("<H", p[8:10])[0]
             info = proto.parse_ident(p[10:10 + n])
+            old_bt = ((t.get("info") or {}).get("battery_types") or {}).get("current")
             t["info"] = info
             if "fw" in info:
                 t["fw"] = info["fw"]
@@ -569,6 +570,7 @@ class Coordinator:
             if t.get("setup"):
                 self.setup.on_identify(t)  # the manual flow: the test picture, now that the tag's size is known
             self._name_on_identify(t, info)
+            self._battery_on_identify(t, old_bt)
             lp = t.get("label_pending")  # given while pairing: written once the tag says it can keep it
             if lp and t["state"] == "paired":
                 t.pop("label_pending", None)
@@ -808,6 +810,71 @@ class Coordinator:
                 t["clean_every_h"] = n
             self._save()
 
+    def set_battery(self, mac, btype=None, capacity=None, set_capacity=False):
+        """The battery type (queued as BATTERY: the tag keeps it and reports it in identify TLV 19, spec/06), and the
+        capacity for the battery-life estimate (the coordinator's only; 0 or None: the tag's own figure, if any)."""
+        with self.lock:
+            t = self._paired(mac)
+            if btype is not None:
+                bt = (t.get("info") or {}).get("battery_types")
+                if not bt:
+                    raise ValueError("this tag does not take a battery type (no identify TLV 19: older firmware)")
+                btype = int(btype)
+                names = {e["type"]: e["name"] for e in bt["types"]}
+                if btype not in names:
+                    raise ValueError("this tag takes battery types %s" % ", ".join(
+                        "%d (%s)" % (k, v) for k, v in sorted(names.items())))
+                t["queue"] = [i for i in t.get("queue") or [] if not (i.get("name") == "battery" and i.get("seq") is None)]
+                if btype != bt["current"] or any(i.get("name") == "battery" for i in t.get("queue") or []):
+                    self._enqueue(t, {"kind": "command", "name": "battery", "args": {"type": btype},
+                                      "label": "battery type: %s" % names[btype],
+                                      "bytes": bytes([proto.CMD_BATTERY, btype]).hex()})
+            if set_capacity:
+                n = int(capacity or 0)
+                if not 0 <= n <= 100000:
+                    raise ValueError("battery_capacity_mah: 0 (the tag's own figure) .. 100000")
+                if n:
+                    t["battery_capacity_mah"] = n
+                else:
+                    t.pop("battery_capacity_mah", None)
+            self._save()
+
+    def _picture_shown(self, t, size):
+        """For the battery-life estimate: when a picture (or a segmented tag's content) went on screen, and its
+        bytes on air; the last led.PICTURE_DAYS days."""
+        now = time.time()
+        pics = [p for p in t.get("pictures") or [] if now - p[0] < led.PICTURE_DAYS * 86400][-499:]
+        t["pictures"] = pics + [[round(now), size]]
+
+    def _battery_type_view(self, t):
+        bt = (t.get("info") or {}).get("battery_types")
+        if not bt:
+            return None
+        q = [i for i in t.get("queue") or [] if i.get("name") == "battery"]
+        cur = next((e for e in bt["types"] if e["type"] == bt["current"]), None)
+        return {"current": bt["current"], "name": cur["name"] if cur else "type %d" % bt["current"],
+                "types": [dict(e, text=proto.BATTERY_TYPE_TEXT.get(e["type"], "")) for e in bt["types"]],
+                "pending": q[-1]["args"]["type"] if q else None,
+                "capacity_mah": t.get("battery_capacity_mah"), "tag_capacity_mah": cur["capacity_mah"] if cur else None}
+
+    def _battery_capacity(self, t):
+        """mAh for the estimate: the user's figure, else the tag's for its battery type, else None."""
+        if t.get("battery_capacity_mah"):
+            return t["battery_capacity_mah"]
+        bt = (t.get("info") or {}).get("battery_types")
+        cur = bt and next((e for e in bt["types"] if e["type"] == bt["current"]), None)
+        return cur["capacity_mah"] if cur else None
+
+    def _battery_on_identify(self, t, old):
+        """The tag's battery type is the setting (it keeps it across pairing, spec/06): say when it changed."""
+        bt = (t.get("info") or {}).get("battery_types")
+        if bt and old is not None and bt["current"] != old:
+            name = next((e["name"] for e in bt["types"] if e["type"] == bt["current"]), "type %d" % bt["current"])
+            self.event(t["mac"], "battery type now %s" % name, kind="tag")
+        elif bt and old is None and bt["current"]:
+            name = next((e["name"] for e in bt["types"] if e["type"] == bt["current"]), "type %d" % bt["current"])
+            self.event(t["mac"], "battery type %s (the tag's own setting)" % name, kind="tag")
+
     def _power(self, t, loaded_mv, state):
         """CHECKIN TLV 08: the supply with the radio on, and what the tag makes of it."""
         old = t.get("power_state")
@@ -980,6 +1047,7 @@ class Coordinator:
                     self.last_transfer = dict(pr, seconds=time.time() - pr["started"], image_id=h["image_id"])
                 self.event(mac, "image %d on screen%s" % (h["image_id"], extra), kind="image")
                 self._release_image(h["image_id"])
+                self._picture_shown(t, int(h.get("size") or 0))
             if t["state"] == "paired":
                 self._advance(t)
         elif h["kind"] in DATA_KINDS:
@@ -1048,6 +1116,11 @@ class Coordinator:
                            kind="tag")
         elif h["name"] == "rf_wake":
             t["rf_wake_requested"] = bool((h.get("args") or {}).get("on"))
+        elif h["name"] == "segments":  # new content on a segmented display: a refresh, no bytes of a picture
+            self._picture_shown(t, 0)
+        elif h["name"] == "battery":  # the tag's identify shows the type it took (spec/06): ask for it now
+            self._enqueue(t, {"kind": "command", "name": "identify", "label": "identify (the new battery type)",
+                              "bytes": bytes([proto.CMD_IDENTIFY]).hex(), "oneshot": "identify" in cmdqueue.ONESHOT})
 
     # ---- quiet hours: a longer check-in interval at night (or any window), capped at MAX_INTERVAL
     def quiet_active(self, when=None):
@@ -1210,6 +1283,9 @@ class Coordinator:
                                      cost=led.cost(i["led"], t["led"]["flashes"]))
                      if t.get("led") else None} if i.get("led") else None),
             "power": dict(i["power"], baseline=led.baseline(i["power"], eff)) if i.get("power") else None,
+            "battery_type": self._battery_type_view(t),
+            "energy": led.estimate(i.get("power"), i.get("energy"), eff, t.get("pictures"), t.get("paired_at"),
+                                   (t.get("refresh_last") or {}).get("mode"), self._battery_capacity(t)),
             "fw_update": self.tag_fw_update(t), "fw_update_repo": self.tag_fw_update(t, True), "ota_url": i.get("ota_url"),
             "last_reset_reason": t.get("last_reset_reason"), "last_boot": t.get("last_boot"),
             "rf_wake": {"supported": bool(caps and caps & proto.CAP_RF_WAKE),

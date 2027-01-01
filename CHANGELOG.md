@@ -2,6 +2,22 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.9.0
+
+- **Battery type** (expert settings, for tags whose firmware reports one: identify TLV 19): primary cells or NiMH.
+  Any tag can be wired to NiMH cells; the setting gives the tag its own NiMH thresholds (the low-battery icon comes
+  on later). The tag keeps the type itself and reports it at every identify, so after pairing again the coordinator
+  knows it. A change shows within a minute: the coordinator asks for an identify after the tag acknowledged it.
+  Firmware with it: ZBS243 002E, nRF52811 0249, 88MZ100 0122, EFR32xG22 0403 (branch `oepl2`).
+- **Battery life** in the tag's details: the average current and mAh a year from what the tag says it uses
+  (identify TLV 12; TLV 1A for pictures: per KB, per picture, the refresh) and the pictures of the last 14 days, and
+  how long a battery lasts with the capacity given in the expert settings. An estimate from the maker's measurement
+  at room temperature: LED patterns and the cold are not in it, and figures a tag doesn't report are left out (it
+  says so).
+- The channel scan stores its recommendation before it shows as done.
+- API: `PATCH /api/tags/{mac}` `battery_type`, `battery_capacity_mah`; the tag view's `battery_type`, `energy`
+  (docs/api.md).
+
 ## 2.8.0
 
 - **Moving an OEPL1 access point to OEPL2** from the web UI: *Add access point → By IP*. Enter the AP's address and

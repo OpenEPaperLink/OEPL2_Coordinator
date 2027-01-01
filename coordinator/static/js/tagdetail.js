@@ -123,6 +123,7 @@ export function updateDrawer() {
     ${paired && t.refresh ? `<label class="row small">Refresh <select class="input" id="dRef">${refreshChoices(t).map(([v, l]) => `<option value="${esc(v)}" ${v === t.refresh.choice ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
       <label class="row small" title="A clearing refresh of the picture on screen when the last one is older than this">Clean the display every <select class="input" id="dClean">${CLEANS.map(([v, l]) => `<option value="${v}" ${v === t.refresh.clean_every_h ? "selected" : ""}>${l}</option>`).join("")}${CLEANS.some(c => c[0] === t.refresh.clean_every_h) ? "" : `<option selected value="${t.refresh.clean_every_h}">${t.refresh.clean_every_h} h</option>`}</select></label>
       ${ex ? `<label class="row small" title="The tag does a full refresh after at most this many quick ones (burn-in). 0 = the tag's own limit; a value can only make it earlier">Full refresh at least every <input class="input" id="dClr" type="number" min="0" max="255" value="${t.refresh.clear_after}" style="width:5em"> refreshes (0 = the tag's own limit)</label>` : ""}` : ""}
+    ${paired && ex && t.battery_type ? batteryHTML(t) : ""}
     <label class="check small"><input type="checkbox" id="dEnc" ${localStorage.getItem("encrypt") === "1" ? "checked" : ""}> encrypt images in transit (slower; they are always authenticated)</label></div>`);
 
   const caps = t.cap_names ? t.cap_names.join(", ") || "none" : "not reported (firmware before 0010)";
@@ -138,6 +139,7 @@ export function updateDrawer() {
     <dt>firmware</dt><dd>${hex4(t.fw)}${t.pending_firmware ? ` → ${hex4(t.pending_firmware.version)} queued` : t.fw_update ? ` · <b>${esc(t.fw_update.version)} available</b>${t.fw_update.blocked ? ` <span class="muted">(${esc(t.fw_update.blocked)})</span>` : ""}` : ""}</dd>
     <dt>state</dt><dd>${esc(t.state)} / ${esc(t.status)}${t.epd_state ? " · display " + esc(t.epd_state) : ""}</dd>
     <dt>battery</dt><dd>${battery(t.battery)}${t.battery_mv ? ` (${t.battery_mv} mV ${t.battery_loaded_mv != null ? "at rest, " + t.battery_loaded_mv + " mV with the radio on" : "reported, " + esc(t.battery.kind)})` : ""}${t.battery_at ? ` · measured ${agoSpan(t.battery_at)}` : ""}${t.power_state && t.power_state.code ? `<div class="small" style="color:var(--poor)">${esc(t.power_state.text)}</div>` : ""}</dd>
+    ${t.energy ? `<dt>battery life</dt><dd style="font-family:inherit">${energyText(t)}</dd>` : ""}
     ${t.refresh ? `<dt>refresh</dt><dd>${refreshText(t.refresh)}</dd>` : ""}
     ${t.led ? `<dt>LED</dt><dd style="font-family:inherit">${ledText(t)}</dd>` : ""}
     <dt>temperature</dt><dd>${t.temp != null ? t.temp + " °C (rarely measured; often stale)" : "–"}</dd>
@@ -369,8 +371,45 @@ async function onClick(e) {
   } else runCommand(m, act);
 }
 
+// Expert: the battery the tag runs on (its thresholds, spec/06) and its capacity for the estimate
+function batteryHTML(t) {
+  const b = t.battery_type, cur = b.pending ?? b.current;
+  const mv = e => `icon below ${(e.low_mv / 1000).toFixed(2)} V, no updates below ${(e.no_update_mv / 1000).toFixed(2)} V`;
+  return `<label class="row small" title="The cells in the tag. It sets the tag's own thresholds (${b.types.map(e => esc(e.name) + ": " + mv(e)).join("; ")}). Choose what is really in it: NiMH thresholds on other cells show the low-battery icon late.">Battery
+      <select class="input" id="dBatt">${b.types.map(e => `<option value="${e.type}" ${e.type === cur ? "selected" : ""}>${esc(e.name)}${e.text ? " (" + esc(e.text) + ")" : ""}</option>`).join("")}</select>
+      ${b.pending != null && b.pending !== b.current ? `<span class="muted">queued; the tag has ${esc(b.name)}</span>` : ""}</label>
+    <label class="row small" title="For the battery-life estimate only (the coordinator keeps it). Empty: ${b.tag_capacity_mah ? "the tag's figure, " + b.tag_capacity_mah + " mAh" : "unknown"}">Capacity
+      <input class="input" id="dCap" type="number" min="0" max="100000" step="50" style="width:7em" value="${b.capacity_mah || ""}" placeholder="${b.tag_capacity_mah || "unknown"}"> mAh</label>`;
+}
+
+function lifeText(months) {
+  if (months < 1) return "less than a month";
+  if (months < 18) return `about ${Math.round(months)} months`;
+  if (months <= 60) return `about ${(months / 12).toFixed(1)} years`;
+  return "over 5 years (by then the cells' own self-discharge and age decide)";
+}
+
+function energyText(t) {
+  const e = t.energy, p = e.parts;
+  let s = `about ${e.avg_uA} µA on average: ${e.mah_per_year} mAh a year`;
+  const bits = [`check-ins ${p.checkins_uA} µA`];
+  if (p.pictures_uA != null) bits.push(e.pictures_per_day ? `pictures ${p.pictures_uA} µA (${e.pictures_per_day} a day, ${e.picture_mC} mC each)` : "no pictures in the last 14 days");
+  s += ` <span class="muted">(${bits.join(", ")})</span>`;
+  if (e.months != null) s += `. With ${e.capacity_mah} mAh: <b>${lifeText(e.months)}</b>`;
+  else if (t.battery_type) s += `. <span class="muted">For how long a battery lasts, give its capacity (expert settings)</span>`;
+  const notes = [];
+  if (!e.energy) notes.push("pictures not counted: the tag doesn't report what they cost");
+  else if (!e.refresh_known) notes.push("the display's refresh is not known for this tag: not counted");
+  notes.push("LED patterns not counted; an estimate from the maker's measurement at room temperature");
+  return s + `<div class="small muted">${notes.join(" · ")}</div>`;
+}
+
 async function onChange(e) {
-  if (e.target.id === "dIval") {
+  if (e.target.id === "dBatt") {
+    try { await patch(`/api/tags/${mac}`, { battery_type: +e.target.value }); toast("Battery type queued: the tag takes it at its next check-in."); } catch (err) { toast(err.message, "error"); }
+  } else if (e.target.id === "dCap") {
+    try { await patch(`/api/tags/${mac}`, { battery_capacity_mah: +e.target.value || 0 }); toast("Capacity saved."); } catch (err) { toast(err.message, "error"); }
+  } else if (e.target.id === "dIval") {
     try { await patch(`/api/tags/${mac}`, { interval: +e.target.value }); toast("Interval saved."); } catch (err) { toast(err.message, "error"); }
   } else if (e.target.id === "dRef" || e.target.id === "dClean" || e.target.id === "dClr") {
     const k = { dRef: "refresh", dClean: "clean_every_h", dClr: "clear_after" }[e.target.id];
