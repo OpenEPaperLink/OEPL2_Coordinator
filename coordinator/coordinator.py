@@ -2197,8 +2197,9 @@ class Coordinator:
         s["results"][r["channel"]] = r
         s["last_result"] = time.time()
         if r["last"] or r["stopped"]:
-            s["state"] = "stopped" if r["stopped"] else "done"
+            # the recommendation first, then "done": a reader (the web UI, _scan_watch) that sees "done" sees it too
             self._scan_done(mac, s)
+            s["state"] = "stopped" if r["stopped"] else "done"
 
     def scan_summary(self, mac):
         return chanscan.summarize((self.state.get("scan_history") or {}).get(mac) or {})
