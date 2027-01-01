@@ -35,6 +35,8 @@ def main():
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
     debugbundle.install()  # recent log lines for debug bundles, wherever stdout goes
     coord = Coordinator(a.data, a.channel)
+    coord.migrator.web_port = a.port  # an OEPL1 AP downloads its OEPL2 firmware from this port
+    coord.side.start()
     auth = Auth(a.data)
     if auth.needs_setup():
         logging.info("no users yet: open the web UI to create the first account (or: users.py add NAME)")

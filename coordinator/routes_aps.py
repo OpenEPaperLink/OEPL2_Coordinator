@@ -6,6 +6,7 @@ firmware (library, sources, update over the link, USB flashing), pacing override
 from aiohttp import web
 
 import aplink
+import oepl1ap
 from webapp import blocking, body_json, err, ok
 
 
@@ -50,6 +51,55 @@ def setup(app, ctx):
         except Exception as e:  # noqa: BLE001 - report to the UI (serial/socket errors, timeouts, validation)
             return err(str(e))
         return ok(**res)
+
+    # ---- an AP by its IP address: what it is; moving an OEPL1 AP (S3+C6) to OEPL2 (oepl1ap.py)
+    @r.post("/api/aps/ip-probe")
+    async def ip_probe(req):
+        """{ip}: {kind: oepl1 | bridge | none, ...}."""
+        b = await body_json(req)
+        try:
+            return ok(probe=await blocking(oepl1ap.probe, b.get("ip")))
+        except ValueError as e:
+            return err(str(e))
+
+    @r.post("/api/aps/oepl1-migrate")
+    async def migrate(req):
+        """{ip, name?}: move the OEPL1 AP there to OEPL2; progress in GET /api/aps/oepl1-migrate."""
+        b = await body_json(req)
+        try:
+            return ok(job=await blocking(c.migrator.start, oepl1ap.clean_ip(b.get("ip")), str(b.get("name") or "")))
+        except ValueError as e:
+            return err(str(e))
+
+    @r.get("/api/aps/oepl1-migrate")
+    async def migrations(req):
+        return web.json_response(c.migrator.view())
+
+    @r.post("/api/aps/{mac}/bridge-update")
+    async def bridge_update(req):
+        """Update the S3 firmware of an S3+C6 AP (the newest for its board in the library); progress in the AP's
+        bridge_job."""
+        try:
+            return ok(job=await blocking(c.migrator.bridge_update, req.match_info["mac"]))
+        except ValueError as e:
+            return err(str(e))
+
+    @r.get("/migrate/{token}.bin")
+    async def migrate_download(req):
+        """The OEPL2 S3 firmware for an OEPL1 AP being moved: outside /api (the AP has no login), found only by its
+        one-time token, and only from the AP's own address."""
+        d = c.migrator.download(req.match_info["token"])
+        if not d or req.remote != d["ip"]:
+            raise web.HTTPNotFound()
+        blob = d["blob"]
+        resp = web.StreamResponse(headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(blob))})
+        await resp.prepare(req)
+        for i in range(0, len(blob), 16384):
+            await resp.write(blob[i:i + 16384])
+            d["sent"] = min(len(blob), i + 16384)
+        await resp.write_eof()
+        d["done"] = True
+        return resp
 
     # ---- AP firmware: library, release sources, update over the link, flashing over USB (docs/api.md)
     @r.get("/api/aps/firmware")

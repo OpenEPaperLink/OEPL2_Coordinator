@@ -218,6 +218,9 @@ forgotten.
 | `GET /api/aps` | | `[AP]` |
 | `GET /api/aps/candidates` | | USB-attached APs not registered yet |
 | `POST /api/aps` | `{port, name}` | set up a USB AP from the candidates: new link key, free channel |
+| `POST /api/aps/ip-probe` | `{ip}` | what answers at an IP address: `{probe: {kind: "oepl1" \| "bridge" \| "none", ip, ...}}`. An OEPL1 AP: `env, version, board, supported, reason, alias, radio, radio_fw, radio_mac, channel`; one running the OEPL2 S3 firmware (`bridge`): `device, marker, version, board, wifi, c6, link, target` (`socket://ip:6638`) |
+| `POST /api/aps/oepl1-migrate` | `{ip, name?}` | move the OEPL1 AP there (ESP32-S3 with an ESP32-C6, a supported board) to OEPL2: it downloads the OEPL2 S3 firmware (a `bridge` file in the AP firmware library) from `/migrate/<token>.bin`, restarts, writes OEPL2 to its C6, and the coordinator claims the C6 over `socket://ip:6638`. `{job}`. It can only be undone by flashing OEPL1 by hand |
+| `GET /api/aps/oepl1-migrate` | | the moves: `[{ip, name, state, step, percent, firmware, error, mac, started, env}]`; state `starting, downloading, installing, restarting, radio, claiming, done, failed` |
 | `POST /api/aps/probe` | `{target}` | what the AP at a path says before a session (CONFIG_GET): `{ap: {target, mac, has_psk, claimable, fw, chip}}`; `claimable` = no link key and within 10 minutes of power-on |
 | `POST /api/aps` | `{target, psk?, name, claim?}` | add by path: `/dev/...` or `socket://host:port` (`tcp://` too). With `psk` (32 hex digits) the AP is only registered, its MAC read from its HELLO. With `claim: true` an AP without a key is claimed over that link: the link key by X25519 (OEPL2_Protocol spec/12 "Provisioning"); the web UI warns first. Without either, a serial AP is set up on USB |
 | `GET /api/aps/{mac}/scan` | | the last channel measurement: `{ap, channel, choosable, other_aps: {channel: name}, fixed, groups, state (running/done/stopped/failed), started, channels, expected_s, auto, applied, recommendation: {channel, why, ranked}, results: [{channel, own, busy_share, share: {zigbee, thread, oepl2, other}, frames_per_s, avg_dbm, max_dbm, hist, listen_ms, samples, busy, zigbee/thread/oepl2: {frames, airtime_us, max_dbm}}]}` (OEPL2_Protocol spec/12 "Channel measurement") |
@@ -244,9 +247,15 @@ forgotten.
 
 AP: `{mac, name, alias, provisioned_name, target, path, link: "serial"|"tcp", up, rtt_ms, error, chip, fw, channel,
 rf_enabled, clients, tags, fw_num, max_tags, chunk_cache_kb, free_heap, keys, on_trial, ota_capable,
-ota: {state: running|rebooting|done|failed|rolled back, sent, total, file, error, message}, stats}`.
+ota: {state: running|rebooting|done|failed|rolled back, sent, total, file, error, message}, stats, bridge}`.
+`bridge`: for an AP behind TCP with a side channel on port 6639 (the OEPL2 S3 firmware of an S3+C6 AP;
+OEPL2_AP_Firmware docs/side-channel.md), what it says of itself: `{connected, since, host, name, marker, mac, wifi, ip,
+rssi, hotspot, radio: {state, version, percent}, link: {connected, peer}, uptime}`; else null. The coordinator sends
+that AP's screen its name, status, channel and tags every 10 s.
 
-FwFile: `{id, sha256, file, path, source: local build|download|upload, kind: app|full, chip, link, version, size}`.
+FwFile: `{id, sha256, file, path, source: local build|download|upload, kind: app|full|bridge, chip, link, version,
+size}`. `bridge`: the S3 firmware of an S3+C6 AP (chip `s3`, `link` its board), only used to move an OEPL1 AP to
+OEPL2; never offered as AP radio firmware.
 
 **OEPL1 bridge** (oepl1.py; OEPL2_Protocol spec/13):
 

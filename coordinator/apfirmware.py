@@ -27,6 +27,10 @@ import urllib.parse
 import urllib.request
 
 CHIP_IDS = {0x000D: "c6", 0x0010: "h2"}
+S3_CHIP_ID = 0x0009
+# The S3 firmware of an S3+C6 AP (the AP firmware repository's platforms/s3bridge): WiFi, the TCP bridge to the C6's
+# link, its LCD. Not radio firmware: it is only used to move an OEPL1 AP to OEPL2 (oepl1ap.py).
+BRIDGE_MARKER = re.compile(rb"OEPL2-BRIDGE/(s3)/([a-z0-9-]{2,24})/([0-9a-f]{4})\0")
 ESP_CHIPS = {"c6": "esp32c6", "h2": "esp32h2"}
 MARKER = re.compile(rb"OEPL2-AP/([a-z0-9]{2,6})/([a-z0-9-]{2,40})/([0-9a-f]{4})\0")
 APP_OFFSET = 0x20000
@@ -71,11 +75,18 @@ def parse_efr(blob):
 
 def parse(blob):
     """Bytes -> {"kind", "chip", "link", "version", "app"(bytes)} or raises ValueError. "app" is what goes to the AP
-    over the link: the ESP32 application, or the whole EFR32 update image."""
+    over the link: the ESP32 application, or the whole EFR32 update image. Kind "bridge": the S3 firmware of an
+    S3+C6 AP (chip "s3", "link" = its board), installed by oepl1ap.py, never sent over a link."""
     if blob[:8] == EFR_MAGIC:
         return parse_efr(blob)
     if len(blob) < 64 or blob[0] != 0xE9:
         raise ValueError("not an ESP32 or EFR32 AP image")
+    if struct.unpack("<H", blob[12:14])[0] == S3_CHIP_ID:
+        m = BRIDGE_MARKER.search(blob)
+        if not m:
+            raise ValueError("an ESP32-S3 image without an OEPL2-BRIDGE marker: not the OEPL2 S3 firmware")
+        chip, board, ver = (x.decode() for x in m.groups())
+        return {"kind": "bridge", "chip": chip, "link": board, "version": ver, "app": blob}
     kind, app = "app", blob
     if len(blob) > APP_OFFSET + 64 and blob[0x8000:0x8002] == b"\xaa\x50" and blob[APP_OFFSET] == 0xE9:
         kind, app = "full", blob[APP_OFFSET:].rstrip(b"\xff")
@@ -215,13 +226,13 @@ class Library:
         if rel is not None:
             for r in rel:
                 for a in r.get("assets") or []:
-                    if a.get("name", "").endswith(".bin") and "-ap-" in a["name"]:
+                    if a.get("name", "").endswith(".bin") and ("-ap-" in a["name"] or "-bridge-" in a["name"]):
                         yield a["name"], a["browser_download_url"], None
             return
         if u.path.endswith(".json"):
             man = json.loads(self._get(src, "application/json", 1024 * 1024))
             for f in man.get("files") or []:
-                if f.get("kind", "ap") != "ap" or not f["url"].endswith(".bin"):
+                if f.get("kind", "ap") not in ("ap", "bridge") or not f["url"].endswith(".bin"):
                     continue  # tag firmware (tagfirmware.py), and recovery files (.gbl, .hex) the coordinator doesn't use
                 url = urllib.parse.urljoin(src, f["url"])
                 yield os.path.basename(urllib.parse.urlparse(url).path), url, f.get("sha256")

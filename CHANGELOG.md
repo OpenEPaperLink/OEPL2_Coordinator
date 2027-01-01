@@ -2,6 +2,24 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.8.0
+
+- **Moving an OEPL1 access point to OEPL2** from the web UI: *Add access point → By IP*. Enter the AP's address and
+  the coordinator shows what runs there. For a supported OEPL1 AP (an ESP32-S3 with an ESP32-C6 radio; for now the
+  yellow AP, `ESP32_S3_16_8_YELLOW_AP`), it offers the move, with a warning first: the move can only be undone by
+  flashing OEPL1 by hand. The AP downloads the OEPL2 S3 firmware from the coordinator through OEPL1's own
+  update, restarts and rejoins the same WiFi, then writes OEPL2 to its C6. The coordinator then claims the C6 over
+  TCP (`socket://<ip>:6638`). The progress shows step by step. The S3 firmware comes from the AP firmware library
+  (kind `bridge`: `oepl2-bridge-s3-<board>-<version>.bin` from an AP firmware release, or uploaded); it is never
+  offered as radio firmware. An AP that already runs the OEPL2 S3 firmware is added from the same dialog.
+- **The AP's own screen:** an AP behind TCP that has a side channel (TCP port 6639, plain text; the OEPL2 S3
+  firmware has one) gets its name, status, channel and tags from the coordinator every 10 s. Its WiFi, address and
+  radio state show on its card.
+- **S3 firmware updates** of such an AP from its card (*Update S3 to …*), when the library has a newer one for its
+  board. The radio keeps its session while the S3 restarts.
+- API: `POST /api/aps/ip-probe`, `POST`/`GET /api/aps/oepl1-migrate`, `POST /api/aps/{mac}/bridge-update`; the AP
+  view has `bridge`, `bridge_update`, `bridge_job` (docs/api.md).
+
 ## 2.7.2
 
 - **A LED pattern a tag refuses** (on a low battery it acknowledges the pattern and reports LED state 3 in the same

@@ -22,11 +22,13 @@ import events as eventbus
 import imaging
 import ndef
 import oepl1
+import oepl1ap
 import proto
 import led
 import m3setup
 import refresh
 import segments
+import sidechan
 import tagfirmware
 import tagmodel
 from pairing import PairingWindow
@@ -108,6 +110,8 @@ class Coordinator:
         self._started = time.time()
         self.oepl1 = oepl1.Bridge(self)
         self.setup = m3setup.SetupWizard(self)
+        self.migrator = oepl1ap.Migrator(self)    # OEPL1 APs (S3+C6) moved to OEPL2 from their IP address
+        self.side = sidechan.SideChannels(self)   # the screens of APs behind TCP (started by web.py)
         if not self.state.get("oepl1_enabled"):
             self.state["oepl1"] = {}  # hidden: nothing kept
         self.usb_busy = {}    # port -> {"state", "percent", "line", "error", "chip", "mac"}: flashing over USB
@@ -1248,6 +1252,8 @@ class Coordinator:
                 "ota_capable": (link.fw or 0) >= aplink.AP_FW_ON_DEMAND, "ota": self.ap_ota.get(mac),
                 "fw_update_repo": self.ap_fw_update(mac, link),
                 "stats": self.ap_stats.get(mac),
+                "bridge": self.side.view(mac),  # the AP's own screen and WiFi (side channel), if it has one
+                "bridge_update": self.migrator.bridge_offer(mac), "bridge_job": self.migrator.bridge_job(mac),
                 "clients": sum(1 for t in self.state["tags"].values() if t.get("ap") == mac and t["state"] == "paired"),
                 "tags": sum(1 for t in self.state["tags"].values() if t.get("ap") == mac and t["state"] == "paired")}
 
@@ -1556,6 +1562,8 @@ class Coordinator:
         link = self.links.get(mac)
         if not link:
             return None, "unknown AP"
+        if e.get("kind") == "bridge":
+            return None, "the S3 firmware of an S3+C6 AP (for moving an OEPL1 AP to OEPL2), not radio firmware"
         chip = {"ESP32-C6": "c6", "ESP32-H2": "h2", "EFR32MG21": "mg21", "EFR32MG24": "mg24"}.get(link.chip)
         if chip and e["chip"] != chip:
             return None, "for %s, this AP is %s" % (e["chip"], chip)

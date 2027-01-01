@@ -60,7 +60,7 @@ export async function libraryDialog() {
     const lib = await get("/api/aps/firmware");
     $("#lInfo", d).textContent = lib.sources.length ? `${lib.sources.length} release source(s) in Settings` : "no release sources set (Settings)";
     $("#lList", d).innerHTML = lib.files.length ? lib.files.map(f => `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)">
-        <span>${f.kind === "full" ? "full image (USB)" : "update image"}: ${fileLine(f)}</span><span class="spacer"></span>
+        <span>${f.kind === "full" ? "full image (USB)" : f.kind === "bridge" ? "S3 firmware (moving an OEPL1 AP)" : "update image"}: ${fileLine(f)}</span><span class="spacer"></span>
         ${["download", "upload"].includes(f.source) ? `<button class="btn small danger" data-del="${esc(f.id)}">Delete</button>` : ""}</div>`).join("")
       : `<p class="muted">No AP firmware found.</p>`;
     if (lib.last_fetch) {

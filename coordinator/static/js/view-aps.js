@@ -25,6 +25,7 @@ function apHTML(a) {
     <div class="ttl"><b title="${esc(a.name)}">${esc(a.name)}</b>${a.on_trial ? badge("trial", "on trial") : ""}${status}</div>
     <div class="mono muted">${esc(a.mac)} · ${esc(a.chip || "?")} · fw ${esc(a.fw || "?")}</div>
     <div class="path"><span class="kind">${a.link === "tcp" ? "TCP" : "serial"}</span><span title="${esc(a.target)}">${esc(a.path)}</span></div>
+    ${bridgeHTML(a)}
     <div class="facts">
       <div><span>Channel</span>${a.channel ?? "–"}</div>
       <div><span>Clients</span><button class="linkish" data-act="clients" title="Show its tags">${a.clients} tag${a.clients === 1 ? "" : "s"}</button></div>
@@ -48,6 +49,17 @@ function apHTML(a) {
       ${ex || a.paused ? `<button class="btn small" data-act="pause" title="Close the link to this AP and stop connecting to it, e.g. while another program uses its port (a bootloader recovery). It keeps its key and settings.">${a.paused ? "Resume link" : "Pause link"}</button>` : ""}
       <button class="btn small danger" data-act="remove">Remove</button>
     </div></div>`;
+}
+
+// an S3+C6 AP's own side (OEPL2 S3 firmware, side channel): its WiFi and whether its screen gets the AP's state
+function bridgeHTML(a) {
+  const b = a.bridge;
+  if (!b) return "";
+  const wifi = b.wifi ? esc(b.wifi) + (b.rssi ? ` (${b.rssi} dBm)` : "") : "–";
+  const j = a.bridge_job, ver = (b.marker || "").split("/")[3];
+  const job = j && j.state !== "done" ? `<div class="${j.state === "failed" ? "err" : "small muted"}">S3 firmware ${esc(j.firmware)}: ${esc(j.error || j.step)}${j.percent && j.state !== "failed" ? " " + j.percent + "%" : ""}</div>` : "";
+  const upd = a.bridge_update && !(j && !["done", "failed"].includes(j.state)) ? ` <button class="btn small" data-act="bridge_update" title="${esc(a.bridge_update.file)}">Update S3 to ${esc(a.bridge_update.version)}</button>` : "";
+  return `<div class="path"><span class="kind">S3</span><span title="${esc(b.marker || "")}">WiFi ${wifi}${b.ip ? " · " + esc(b.ip) : ""}${ver ? " · S3 " + esc(ver) : ""}${b.connected ? "" : " · screen not connected"}</span>${upd}</div>${job}`;
 }
 
 function legacyHTML(r) {
@@ -89,6 +101,11 @@ async function onAct(e, ctx) {
       const a = S.aps.get(mac), u = a && a.fw_update_repo;
       if (!u || !await confirmDialog("Update " + a.name + " to " + u.version + "?", "The AP restarts into the new firmware and keeps it once the coordinator reaches it again; its tags miss a check-in at most.", "Update")) return;
       try { await post(`/api/aps/${mac}/update`, { file: u.id }); toast(a.name + ": firmware update started."); } catch (e) { toast(e.message, "error"); }
+    }
+    else if (act === "bridge_update") {
+      const a = S.aps.get(mac), u = a && a.bridge_update;
+      if (!u || !await confirmDialog("Update the S3 firmware of " + a.name + " to " + u.version + "?", "The AP's ESP32-S3 (WiFi, the link to its radio, its screen) restarts into the new firmware; its radio keeps running, the link is back within a minute.", "Update")) return;
+      try { await post(`/api/aps/${mac}/bridge-update`, {}); toast(a.name + ": S3 firmware update started."); } catch (e) { toast(e.message, "error"); }
     }
     else if (act === "channels") openChannels(mac);
     else if (act === "txp") {
@@ -141,9 +158,59 @@ function claimDialog(p) {
   });
 }
 
+// What answered at an IP address (POST /api/aps/ip-probe), and what can be done with it
+function ipResultHTML(p) {
+  if (p.kind === "oepl1") {
+    const facts = `<div class="mono muted">${esc(p.env)} · OEPL1 ${esc(p.version)} · radio ${esc(p.radio || "?")} ${p.radio_mac ? esc(p.radio_mac) : ""}${p.channel ? " · channel " + p.channel : ""}</div>`;
+    if (!p.supported) return `<p><b>OEPL1 access point</b>${p.alias ? " " + esc(p.alias) : ""}</p>${facts}<p class="err">${esc(p.reason)}</p>`;
+    return `<p><b>OEPL1 access point</b>${p.alias ? " " + esc(p.alias) : ""}: it can be moved to OEPL2.</p>${facts}
+      <div class="warn" style="margin:10px 0;padding:8px 10px;border-left:3px solid var(--poor);background:var(--soft);border-radius:4px">
+        <b>This can only be undone by flashing OEPL1 by hand.</b> The AP gets the OEPL2 firmware on its ESP32-S3, then writes the OEPL2 AP
+        firmware to its ESP32-C6 radio. Its OEPL1 tags stop being served by it (OEPL1 tags can move to OEPL2 from the OEPL1 tags list).
+        Its WiFi settings are kept. Going back to OEPL1 means flashing the OEPL1 firmware yourself, over USB or as a file on the AP's new web page.</div>
+      <label class="row small"><input type="checkbox" data-ok> I understand: move this AP to OEPL2</label>
+      <div class="row end"><button class="btn danger solid" type="button" data-go>Move to OEPL2</button></div>`;
+  }
+  if (p.kind === "bridge") {
+    const c = p.c6 || {}, w = p.wifi || {};
+    const ready = c.state === "running";
+    return `<p><b>OEPL2 access point</b> (S3 firmware ${esc(p.version || "?")}, board ${esc(p.board || "?")})</p>
+      <div class="mono muted">${esc(p.device || "")} · WiFi ${esc(w.ssid || "?")} ${w.rssi ? w.rssi + " dBm" : ""} · radio ${esc(c.state || "?")}${c.version ? " OEPL2 AP " + esc(c.version) : ""}</div>
+      ${ready ? "" : `<p class="muted">Its radio isn't running OEPL2 yet (${esc(c.flash_msg || c.state || "?")}): try again in a minute.</p>`}
+      <div class="row end"><button class="btn primary" type="button" data-go ${ready ? "" : "disabled"}>Add it (${esc(p.target)})</button></div>`;
+  }
+  return `<p class="err">Nothing answered as an OEPL1 or OEPL2 access point at ${esc(p.ip)}${p.error ? ": " + esc(p.error) : ""}.</p>`;
+}
+
+// the move's progress, until it is done or stopped
+function watchMove(out, ip, d) {
+  const steps = [["downloading", "The AP downloads the OEPL2 firmware"], ["installing", "It writes the firmware"], ["restarting", "It restarts with OEPL2"],
+    ["radio", "It writes OEPL2 to its radio"], ["claiming", "The coordinator claims the radio"], ["done", "Done"]];
+  const tick = async () => {
+    if (!document.body.contains(out)) return;
+    let j = null;
+    try { j = (await get("/api/aps/oepl1-migrate")).find(x => x.ip === ip); } catch (_) { /* next time */ }
+    if (j) {
+      // a stopped move keeps the step it stopped at (the job's "step" text names it)
+      const at = j.state === "failed" ? Math.max(0, steps.findIndex(s => s[0] === j.failed_at)) : steps.findIndex(s => s[0] === j.state);
+      out.innerHTML = `<p><b>Moving ${esc(ip)} to OEPL2</b> · ${esc(j.firmware)}</p>` + steps.map((s, i) =>
+        `<div class="row" style="padding:3px 0">${i < at || j.state === "done" ? "✓" : i === at ? (j.state === "failed" ? "✕" : "▸") : "·"} <span class="${i > at && j.state !== "done" ? "muted" : ""}">${esc(s[1])}${i === at && j.state !== "done" && j.percent ? " " + j.percent + "%" : ""}</span></div>`).join("")
+        + (j.error ? `<p class="err">${esc(j.error)}</p>` : "") + (j.state === "done" ? `<p>Added as AP <span class="mono">${esc(j.mac || "")}</span>.</p>` : "");
+      if (j.state === "done" || j.state === "failed") return;
+    }
+    setTimeout(tick, 2000);
+  };
+  tick();
+}
+
 function addDialog() {
   const body = fromHTML(`<div class="stack">
-    <div class="seg" id="addMode"><button data-m="usb" class="on">USB (set up)</button><button data-m="manual">By path</button><button data-m="flash">Flash a device</button></div>
+    <div class="seg" id="addMode"><button data-m="usb" class="on">USB (set up)</button><button data-m="manual">By path</button><button data-m="ip">By IP</button><button data-m="flash">Flash a device</button></div>
+    <form id="addIp" class="stack" hidden><p class="small muted" style="margin-top:0">An access point on your network, by its address: an OEPL1 AP
+      (an ESP32-S3 with an ESP32-C6 radio) can be moved to OEPL2 from here, and one that runs the OEPL2 S3 firmware is added over TCP.</p>
+      <div class="row"><input class="input code" name="ip" placeholder="192.168.1.20" autocomplete="off" spellcheck="false" style="flex:1">
+        <input class="input" name="name" placeholder="name" autocomplete="off" style="width:140px"><button class="btn primary" type="submit">Look</button></div>
+      <div id="ipResult" class="small"></div></form>
     <div id="addFlash" hidden><p class="small muted" style="margin-top:0">A fresh ESP32-C6/H2 (or one with other firmware) on USB: write the OEPL2 AP firmware to it, then it is set up as an access point.
       Full images come from local builds, the release sources (Settings) or an upload in the firmware library.</p><div id="flashList" class="small">Looking for USB devices…</div></div>
     <div id="addUsb"><p class="small muted" style="margin-top:0">Connect an ESP32-C6/H2 running the OEPL2 AP firmware over USB. It gets a new link key and a free channel.</p>
@@ -164,8 +231,43 @@ function addDialog() {
     for (const x of $("#addMode", d).children) x.classList.toggle("on", x === b);
     $("#addUsb", d).hidden = b.dataset.m !== "usb";
     $("#addManual", d).hidden = b.dataset.m !== "manual";
+    $("#addIp", d).hidden = b.dataset.m !== "ip";
     $("#addFlash", d).hidden = b.dataset.m !== "flash";
     if (b.dataset.m === "flash" && !stopFlash) stopFlash = flashPanel($("#flashList", d));
+  });
+  $("#addIp", d).addEventListener("submit", async e => {
+    e.preventDefault();
+    const f = e.target, out = $("#ipResult", d), btn = f.querySelector("button");
+    const ip = f.elements.namedItem("ip").value.trim(), name = f.elements.namedItem("name").value.trim();
+    if (!ip) return;
+    btn.disabled = true;
+    out.innerHTML = `<p class="muted">Asking ${esc(ip)}…</p>`;
+    try {
+      const p = (await post("/api/aps/ip-probe", { ip })).probe;
+      out.innerHTML = ipResultHTML(p);
+      const go = $("[data-go]", out);
+      if (go) go.addEventListener("click", async () => {
+        if (p.kind === "oepl1") {
+          if (!$("[data-ok]", out).checked) { toast("Tick the box first: the move can't be undone from here.", "error"); return; }
+          go.disabled = true;
+          try { await post("/api/aps/oepl1-migrate", { ip: p.ip, name }); watchMove(out, p.ip, d); }
+          catch (err) { toast(err.message, "error"); go.disabled = false; }
+        } else {
+          go.disabled = true;
+          try {
+            const a = (await post("/api/aps/probe", { target: p.target })).ap;
+            const body = { target: p.target, name };
+            if (a && a.claimable) { if (!await claimDialog(a)) { go.disabled = false; return; } body.claim = true; }
+            else if (a && a.has_psk) throw new Error(`AP ${a.mac} already has a link key: add it By path with its key.`);
+            else throw new Error("the radio has no link key, but can't be claimed now: restart it on the AP's web page, then add it within 10 minutes.");
+            const r = await post("/api/aps", body);
+            toast(`AP ${r.mac} added on channel ${r.channel}.`);
+            d.close();
+          } catch (err) { toast(err.message, "error"); go.disabled = false; }
+        }
+      });
+    } catch (err) { out.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
+    btn.disabled = false;
   });
   $("#addManual", d).addEventListener("submit", async e => {
     e.preventDefault();
