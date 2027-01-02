@@ -1,0 +1,147 @@
+name: windows
+
+# The Windows installer (windows/: build.ps1, installer.iss, oepl2-service.xml).
+#   tests      the coordinator's tests on Windows (Python 3.14, as the installer ships)
+#   installer  build it; artifact "windows-installer-unsigned"
+#   install    install it silently on a fresh runner, check the service and the web UI, uninstall
+#   sign       SignPath (https://signpath.org), off until the repository variable SIGNPATH_ORGANIZATION_ID is set
+#              (with the secret SIGNPATH_API_TOKEN): artifact "windows-installer-signed"
+#   release    on a version tag: attach the installer (signed if there is one, else unsigned) to the release
+on:
+  push:
+    branches: [main, windows-installer]  # (windows-installer: while it is being built; drop it at the merge)
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s coordinator/tests
+
+  installer:
+    needs: tests
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - uses: actions/cache@v4
+        with:
+          path: windows/cache
+          key: windows-downloads-${{ hashFiles('windows/build.ps1') }}
+      - name: Build
+        shell: pwsh
+        run: windows\build.ps1
+      - id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: windows/dist/*.exe
+          if-no-files-found: error
+
+  install:
+    needs: installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: setup
+      - name: Install silently, check, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Get-ChildItem setup\*.exe | Select-Object -First 1).FullName
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="firewall"', '/LOG="install.log"' -Wait -PassThru
+          if ($p.ExitCode) { Get-Content install.log -Tail 40; throw "setup exit code $($p.ExitCode)" }
+          $svc = Get-Service oepl2-coordinator
+          "service: $($svc.Status), $($svc.StartType)"
+          $ok = $false
+          foreach ($i in 1..45) {
+            try { $r = Invoke-WebRequest http://localhost:8470/ -UseBasicParsing -TimeoutSec 3; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch { }
+            Start-Sleep 2
+          }
+          $logs = "$env:ProgramData\OEPL2 Coordinator\logs"
+          if (-not $ok) { Get-ChildItem $logs | ForEach-Object { "== $_"; Get-Content $_.FullName -Tail 40 }; throw "the web UI did not answer" }
+          "web UI: 200"
+          try { Invoke-WebRequest http://localhost:8470/api/version -UseBasicParsing | Out-Null; throw "/api/version answered without a login" }
+          catch { if ($_.Exception.Response.StatusCode.value__ -ne 401) { throw } ; "api without a login: 401" }
+          $data = "$env:ProgramData\OEPL2 Coordinator\data"
+          if (-not (Test-Path "$data\state.json")) { throw "no state.json in $data" }
+          "data: $((Get-ChildItem $data).Name -join ', ')"
+          $acl = (Get-Acl "$env:ProgramData\OEPL2 Coordinator").Access | ForEach-Object { "$($_.IdentityReference)" }
+          "data folder access: $($acl -join ', ')"
+          if ($acl -match "Users") { throw "the data folder is readable by Users" }
+          if (-not (Get-NetFirewallRule -DisplayName "OEPL2 Coordinator" -ErrorAction SilentlyContinue)) { throw "no firewall rule" }
+          # an update over it: the service again, the data kept
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "update: setup exit code $($p.ExitCode)" }
+          Start-Sleep 5
+          if ((Get-Service oepl2-coordinator).Status -ne "Running") { throw "update: the service is not running" }
+          "update: service running"
+          $p = Start-Process "$env:ProgramFiles\OEPL2 Coordinator\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($p.ExitCode) { throw "uninstall exit code $($p.ExitCode)" }
+          Start-Sleep 3
+          if (Get-Service oepl2-coordinator -ErrorAction SilentlyContinue) { throw "the service is still there" }
+          if (-not (Test-Path "$data\state.json")) { throw "a silent uninstall removed the data" }
+          "uninstalled; the data kept"
+
+  sign:
+    needs: [installer, install]
+    if: vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      # SignPath signs what the artifact holds and gives it back; check the inputs against SignPath's documentation
+      # when the project is set up there (project and policy names are chosen in SignPath).
+      - uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'OEPL2_Coordinator' }}
+          signing-policy-slug: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || 'test-signing' }}
+          github-artifact-id: ${{ needs.installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-signed
+          path: signed/*.exe
+          if-no-files-found: error
+
+  release:
+    needs: [install, sign]
+    # after the install test; with or without signing (a skipped sign job doesn't stop this)
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.install.result == 'success' && needs.sign.result != 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.sign.result == 'success' && 'windows-installer-signed' || 'windows-installer-unsigned' }}
+          path: setup
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the tests workflow creates the release: wait for it (up to 15 minutes)
+          for i in $(seq 1 90); do gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break; sleep 10; done
+          gh release upload "$GITHUB_REF_NAME" setup/*.exe --clobber -R "$GITHUB_REPOSITORY"

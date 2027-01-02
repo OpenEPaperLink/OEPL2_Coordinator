@@ -26,6 +26,14 @@ python3 -m venv .venv
 Open `http://<computer>:8470` and create the first account. Then add an access point and pair a tag:
 **[Getting started](https://github.com/OpenEPaperLink/OEPL2_Protocol/blob/main/docs/getting-started.md)**.
 
+## Windows
+
+Download `OEPL2-Coordinator-Setup-<version>.exe` from the [releases](https://github.com/OpenEPaperLink/OEPL2_Coordinator/releases)
+and run it. It installs the coordinator as a Windows service (it starts with Windows), with its own Python; the data
+goes to `C:\ProgramData\OEPL2 Coordinator\data`. Then open `http://localhost:8470` (Start menu: *OEPL2
+Coordinator*). The installer isn't signed yet, so Windows warns about it (*More info*, *Run anyway*). Details:
+[Installing on Windows](https://github.com/OpenEPaperLink/OEPL2_Protocol/blob/main/docs/coordinator.md#installing-on-windows).
+
 ## Docker
 
 ```sh
@@ -39,7 +47,6 @@ access points on USB need a Linux host and the USB lines in it. Details, backups
 
 Running it as a service, the data folder, backups and updating:
 [The coordinator](https://github.com/OpenEPaperLink/OEPL2_Protocol/blob/main/docs/coordinator.md) in the user guide.
-Windows support is planned.
 
 ## Documentation
 

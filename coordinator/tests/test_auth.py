@@ -41,7 +41,8 @@ class TestAuth(unittest.TestCase):
             self.a.add_user("bob", "short")
         with self.assertRaises(ValueError):
             self.a.add_user("bad name!", "secret123")
-        self.assertEqual(os.stat(os.path.join(self.d, "users.json")).st_mode & 0o777, 0o600)
+        if os.name != "nt":  # (Windows has no such modes: the installer limits the data folder's access list)
+            self.assertEqual(os.stat(os.path.join(self.d, "users.json")).st_mode & 0o777, 0o600)
         raw = read(os.path.join(self.d, "users.json"))
         self.assertNotIn("secret123", raw)
         with self.assertRaises(ValueError):

@@ -1,0 +1,30 @@
+<!--
+  The OEPL2 coordinator as a Windows service, run by WinSW (oepl2-service.exe, next to this file).
+  %BASE% is the folder of these files (the installation folder); the data folder is under ProgramData.
+  To change the port: edit OEPL2_PORT below, then restart the service (Services, or `oepl2-service.exe restart`
+  in an administrator prompt). An installer update replaces this file: note your changes.
+-->
+<service>
+  <id>oepl2-coordinator</id>
+  <name>OEPL2 Coordinator</name>
+  <description>OEPL2 e-paper tag coordinator: web UI and API on http://localhost:8470</description>
+  <executable>%BASE%\python\python.exe</executable>
+  <arguments>"%BASE%\app\coordinator\web.py"</arguments>
+  <workingdirectory>%BASE%\app</workingdirectory>
+  <env name="OEPL2_DATA" value="%ProgramData%\OEPL2 Coordinator\data"/>
+  <env name="OEPL2_PORT" value="8470"/>
+  <env name="OEPL2_HOST" value="0.0.0.0"/>
+  <env name="PYTHONUTF8" value="1"/>
+  <env name="PYTHONUNBUFFERED" value="1"/>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>15 sec</stoptimeout>
+  <logpath>%ProgramData%\OEPL2 Coordinator\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+</service>

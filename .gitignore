@@ -4,3 +4,7 @@ __pycache__/
 # runtime data: tag keys, images, firmware
 data/
 *.log
+# Windows installer builds (windows/build.ps1)
+windows/build/
+windows/cache/
+windows/dist/

@@ -277,7 +277,8 @@ class Library:
 # ---- USB flashing (esptool, in this venv) ---------------------------------------------------------------------------
 def _esptool(args, timeout=180, progress=None):
     cmd = [sys.executable, "-m", "esptool"] + args
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                         encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONUTF8="1"))  # (Windows: not cp1252)
     out = []
     t0 = time.time()
     buf = ""
