@@ -17,6 +17,7 @@ import json
 import logging
 import secrets
 import socket
+import struct
 import threading
 import time
 import urllib.parse
@@ -25,7 +26,8 @@ import urllib.request
 log = logging.getLogger("oepl1ap")
 
 # OEPL1 build (its /sysinfo "env") -> the S3 firmware's board name (the OEPL2-BRIDGE marker)
-SUPPORTED = {"ESP32_S3_16_8_YELLOW_AP": "yellow"}
+# OEPL1 env (its /sysinfo "env") -> the OEPL2 S3 firmware's board (OEPL2_AP_Firmware platforms/s3bridge)
+SUPPORTED = {"ESP32_S3_16_8_YELLOW_AP": "yellow", "OpenEPaperLink_Mini_AP_v4": "mini-v4", "ESP32_S3_C6_NANO_AP": "c6-nano"}
 LINK_PORT, SIDE_PORT = 6638, 6639
 HTTP_TIMEOUT = 6
 
@@ -86,6 +88,116 @@ def local_ip_towards(ip):
         s.close()
 
 
+# ---- finding OEPL1 APs on the network: their own AP list (OEPL1 ESP32_AP-Flasher src/udp.cpp, commstructs.h).
+# An OEPL1 AP answers PKT_APLIST_REQ, sent to the multicast group (its default) or as a broadcast (its "discovery"
+# setting), with PKT_APLIST_REPLY to port 16033: its address, alias, channel, tag count and radio version. A request
+# only makes it note the sender's UDP protocol version (we say 1, the current one, so it keeps its sync format); it
+# takes no channel or peer from it.
+OEPL1_UDP_PORT = 16033
+OEPL1_UDP_GROUP = "239.10.0.1"
+PKT_APLIST_REQ, PKT_APLIST_REPLY = 0x80, 0x81
+APLIST = struct.Struct("<4s32sBBHB")  # src(4) alias(32) channelId tagCount version(2) udpVersion, packed
+DISCOVER_S = 3.0
+DISCOVER_EVERY_S = 30 * 60
+
+
+def aplist_request(src_ip="0.0.0.0"):
+    return bytes([PKT_APLIST_REQ]) + APLIST.pack(socket.inet_aton(src_ip), b"OEPL2 coordinator", 0, 0, 0, 1)
+
+
+def parse_aplist_reply(data, sender):
+    """{ip, alias, channel, tags, radio_version} from a PKT_APLIST_REPLY, or None. Older OEPL1 firmware sends the
+    struct without udpVersion."""
+    if len(data) < 1 + APLIST.size - 1 or data[0] != PKT_APLIST_REPLY:
+        return None
+    src, alias, ch, tags, ver, _ = APLIST.unpack((data[1:] + bytes(APLIST.size))[:APLIST.size])
+    ip = socket.inet_ntoa(src)
+    return {"ip": ip if ip != "0.0.0.0" else sender, "alias": alias.split(b"\0", 1)[0].decode("utf-8", "replace"),
+            "channel": ch, "tags": tags, "radio_version": ver}
+
+
+def local_ipv4s():
+    """[(address, netmask or None)] of this machine's IPv4 interfaces, loopback left out. On Linux from the
+    interfaces themselves; elsewhere what the host name resolves to (Windows lists every address there) plus the
+    address towards the internet."""
+    found = {}
+    try:
+        import fcntl  # Linux (and other Unix)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            for _, name in socket.if_nameindex():
+                req = struct.pack("256s", name.encode()[:15])
+                try:
+                    addr = socket.inet_ntoa(fcntl.ioctl(s.fileno(), 0x8915, req)[20:24])   # SIOCGIFADDR
+                    mask = socket.inet_ntoa(fcntl.ioctl(s.fileno(), 0x891B, req)[20:24])   # SIOCGIFNETMASK
+                except OSError:
+                    continue  # no IPv4 address
+                found[addr] = mask
+        finally:
+            s.close()
+    except (ImportError, OSError, AttributeError):
+        pass
+    if not found:
+        try:
+            for ai in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                found.setdefault(ai[4][0], None)
+        except OSError:
+            pass
+        try:
+            found.setdefault(local_ip_towards("8.8.8.8"), None)
+        except OSError:
+            pass
+    return [(a, m) for a, m in found.items() if not a.startswith("127.") and a != "0.0.0.0"]
+
+
+def _broadcast(addr, mask):
+    a, m = struct.unpack("!I", socket.inet_aton(addr))[0], struct.unpack("!I", socket.inet_aton(mask or "255.255.255.0"))[0]
+    return socket.inet_ntoa(struct.pack("!I", (a & m) | (~m & 0xFFFFFFFF)))
+
+
+def discover(timeout=DISCOVER_S):
+    """The OEPL1 APs that answer on this network (the coordinator's own subnet): [{ip, alias, channel, tags,
+    radio_version}]. It asks on every network interface, but only the subnets this machine is on: an AP behind a
+    router is not found (add it by IP). Needs UDP port 16033 free here (in Docker: host networking)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    found = {}
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+        s.bind(("", OEPL1_UDP_PORT))
+        own = {a for a, _ in local_ipv4s()}
+        # OEPL1 listens to its multicast group, or (its "discovery" setting) to broadcasts: ask both ways, on each
+        # interface (the group through that interface; the broadcast of its subnet)
+        for addr, mask in local_ipv4s() or [("0.0.0.0", None)]:
+            req = aplist_request(addr)
+            sends = [(OEPL1_UDP_GROUP, addr), ("255.255.255.255", None)] if addr == "0.0.0.0" \
+                else [(OEPL1_UDP_GROUP, addr), (_broadcast(addr, mask), None)]
+            for dest, via in sends:
+                try:
+                    if via:
+                        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(via))
+                    s.sendto(req, (dest, OEPL1_UDP_PORT))
+                except OSError as e:
+                    log.info("OEPL1 discovery: can't send to %s (%s): %s", dest, via or addr, e)
+        end = time.monotonic() + timeout
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            s.settimeout(left)
+            try:
+                data, (sender, _) = s.recvfrom(512)
+            except socket.timeout:
+                break
+            r = parse_aplist_reply(data, sender)
+            if r and sender not in own:
+                found[sender] = dict(r, ip=sender)  # (where it answered from: what the coordinator can reach)
+    finally:
+        s.close()
+    return sorted(found.values(), key=lambda r: socket.inet_aton(r["ip"]))
+
+
 def probe(ip):
     """What answers at ip: {"kind": "oepl1" | "bridge" | "none", ...}."""
     ip = clean_ip(ip)
@@ -123,10 +235,71 @@ class Migrator:
         self.lock = threading.Lock()
         self.web_port = 8470
         self.public_url = ""  # http://host:port as the network sees this coordinator ("" = worked out per AP)
+        self.found = {"scanned_at": None, "aps": [], "error": None, "scanning": False}  # discover() + probe()
+        self.announced = set()  # the IPs an event told about
 
     def view(self):
         with self.lock:
             return [dict(j) for j in self.jobs.values()]
+
+    # ---- OEPL1 APs on the network (the Access points page lists them, with Move to OEPL2)
+    def scan(self):
+        """Look for OEPL1 APs (discover()), then ask each what it is (probe(): board, supported). The result stays
+        in self.found."""
+        with self.lock:
+            busy = self.found["scanning"]
+            self.found["scanning"] = True
+        if busy:
+            return self.found_view()
+        aps, error = [], None
+        try:
+            heard = discover()
+            threads, results = [], {}
+            for r in heard:
+                def one(r=r):
+                    results[r["ip"]] = probe(r["ip"])
+                t = threading.Thread(target=one, daemon=True)
+                t.start()
+                threads.append(t)
+            for t in threads:
+                t.join(HTTP_TIMEOUT + 2)
+            for r in heard:
+                p = results.get(r["ip"]) or {"kind": "none", "error": "no answer"}
+                aps.append(dict(r, probe=p))
+        except Exception as e:  # noqa: BLE001 - no network, port 16033 taken, ...
+            error = "could not look for OEPL1 APs: %s" % e
+        finally:
+            with self.lock:
+                self.found.update(scanned_at=time.time(), aps=aps, error=error, scanning=False)
+        oepl1 = [a for a in aps if a["probe"].get("kind") == "oepl1"]
+        if oepl1:
+            log.info("OEPL1 APs on the network: %s", ", ".join("%s (%s)" % (a["ip"], a["probe"].get("env")) for a in oepl1))
+        for a in oepl1:  # once per AP (per run of the coordinator): one that can move
+            if a["probe"].get("supported") and a["ip"] not in self.announced and a["ip"] not in self.jobs:
+                self.announced.add(a["ip"])
+                self.coord.event(None, "OEPL1 access point %s%s (%s) found on the network: it can be moved to OEPL2 "
+                                 "(Access points page)" % (a["ip"], " " + a["alias"] if a.get("alias") else "",
+                                                           a["probe"].get("env")), kind="ap")
+        return self.found_view()
+
+    def found_view(self):
+        """The OEPL1 APs found, each with the move's job if there is one."""
+        with self.lock:
+            out = dict(self.found, aps=[dict(a, job=dict(self.jobs[a["ip"]]) if a["ip"] in self.jobs else None)
+                                        for a in self.found["aps"]])
+        return out
+
+    def start_discovery(self):
+        """Look at startup (after the APs had time to connect) and every DISCOVER_EVERY_S."""
+        def loop():
+            time.sleep(15)
+            while True:
+                try:
+                    self.scan()
+                except Exception:  # noqa: BLE001
+                    log.exception("OEPL1 discovery")
+                time.sleep(DISCOVER_EVERY_S)
+        threading.Thread(target=loop, name="oepl1-discovery", daemon=True).start()
 
     def firmware_for(self, board):
         """The newest S3 firmware for a board in the library: (entry, blob), or raises ValueError."""
@@ -235,8 +408,7 @@ class Migrator:
     # ---- the move
     def _set(self, job, **kw):
         with self.lock:
-            job.update(kw)
-        self.coord.bus.publish("ap", {"migration": job["ip"]})
+            job.update(kw)  # (the web UI polls GET /api/aps/oepl1-migrate and oepl1-found for it)
 
     def _fail(self, job, msg):
         self._set(job, state="failed", error=msg, failed_at=job.get("state"), step="Stopped")

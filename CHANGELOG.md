@@ -2,6 +2,20 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.11.0
+
+- **OEPL1 access points are found on the network.** The coordinator looks for them the way they find each other
+  (at startup, every 30 minutes, and on *Look again*), and lists them on the *Access points* page under **OEPL1
+  access points on your network**: board, OEPL1 version, channel, tags. A supported one moves to OEPL2 with **Move
+  to OEPL2…** and one confirmation (or all of them at once); the first time one is found there is an entry in
+  *Activity*. It only finds APs on the coordinator's own subnets: one behind a router is still added *By IP*. In
+  Docker it needs host networking (the default in `docker-compose.yml`).
+- **Two more OEPL1 access points can move:** the Mini AP v4 and the C6 Nano AP, besides the yellow AP (their S3
+  firmware comes with AP firmware 0313).
+- Windows installer: the firewall option now also lets OEPL1 APs answer the search (UDP 16033).
+- Fixed: during a move the *Access points* page could show an empty extra AP card until it was reloaded.
+- Fixed: removing an AP while its channels were being measured made one housekeeping round fail.
+
 ## 2.10.0
 
 - **Windows installer** (`OEPL2-Coordinator-Setup-2.10.0.exe`, attached to the release; not signed yet, so Windows

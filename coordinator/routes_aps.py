@@ -84,6 +84,17 @@ def setup(app, ctx):
         except ValueError as e:
             return err(str(e))
 
+    @r.get("/api/aps/oepl1-found")
+    async def oepl1_found(req):
+        """OEPL1 APs on the network (found at startup and every 30 minutes): {scanned_at, scanning, error, aps:
+        [{ip, alias, channel, tags, radio_version, probe: (as ip-probe), job: (a move, as oepl1-migrate) | null}]}."""
+        return web.json_response(c.migrator.found_view())
+
+    @r.post("/api/aps/oepl1-found/scan")
+    async def oepl1_found_scan(req):
+        """Look again now (about 3 s, plus asking each AP found)."""
+        return web.json_response(await blocking(c.migrator.scan))
+
     @r.get("/migrate/{token}.bin")
     async def migrate_download(req):
         """The OEPL2 S3 firmware for an OEPL1 AP being moved: outside /api (the AP has no login), found only by its

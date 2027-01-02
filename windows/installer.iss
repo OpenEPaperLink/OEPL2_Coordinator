@@ -6,7 +6,8 @@
 ; - Data (tag keys, users, pictures, firmware) in %ProgramData%\OEPL2 Coordinator\data, readable only by SYSTEM and
 ;   Administrators. An update keeps it; uninstalling asks (and keeps it when silent).
 ; - Start menu: "OEPL2 Coordinator" opens the web UI; the data and log folders.
-; - Optional: a Windows Firewall rule so other computers can open the web UI.
+; - Optional: Windows Firewall rules so other computers can open the web UI (TCP), and OEPL1 access points on the
+;   network answer the coordinator's search for them (UDP 16033).
 ; Silent install (CI does this): OEPL2-Coordinator-Setup-x.y.z.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS="firewall"
 
 #define AppName "OEPL2 Coordinator"
@@ -46,7 +47,7 @@ UninstallDisplayName={#AppName}
 CloseApplications=no
 
 [Tasks]
-Name: firewall; Description: "Let other computers on the network open the web UI (Windows Firewall, TCP port {#Port})"
+Name: firewall; Description: "Let other computers and access points on the network reach the coordinator (Windows Firewall: TCP port {#Port}, UDP port 16033)"
 
 [InstallDelete]
 ; an update replaces the program completely (no modules left over from an older version); the data is elsewhere
@@ -81,7 +82,8 @@ Type: filesandordirs; Name: "{#DataRoot}\logs"
 Filename: "{sys}\icacls.exe"; Parameters: """{#DataRoot}"" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F"; Flags: runhidden waituntilterminated; StatusMsg: "Protecting the data folder..."
 Filename: "{app}\{#ServiceExe}"; Parameters: "install"; Flags: runhidden waituntilterminated; StatusMsg: "Installing the service..."
 Filename: "{app}\{#ServiceExe}"; Parameters: "start"; Flags: runhidden waituntilterminated; StatusMsg: "Starting the coordinator..."
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""OEPL2 Coordinator"" dir=in action=allow protocol=TCP localport={#Port}"; Flags: runhidden waituntilterminated; Tasks: firewall; StatusMsg: "Adding the firewall rule..."
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""OEPL2 Coordinator"" dir=in action=allow protocol=TCP localport={#Port}"; Flags: runhidden waituntilterminated; Tasks: firewall; StatusMsg: "Adding the firewall rules..."
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""OEPL2 Coordinator"" dir=in action=allow protocol=UDP localport=16033"; Flags: runhidden waituntilterminated; Tasks: firewall
 Filename: "http://localhost:{#Port}/"; Description: "Open the web UI"; Flags: postinstall shellexec nowait skipifsilent
 
 [UninstallRun]

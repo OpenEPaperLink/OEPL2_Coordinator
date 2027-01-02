@@ -76,10 +76,14 @@ export function mount(el, ctx) {
       ${isExpert() ? `<button class="btn" id="fwLib">Firmware library</button>` : ""}
       <span class="small muted">Each AP gets its own channel. Tags pick the AP with the best signal both ways.</span></div>
     <div class="apgrid" id="apgrid"></div>
+    <div class="panel" id="oepl1Panel" hidden><header><h3>OEPL1 access points on your network</h3><span class="small muted" id="oepl1When"></span><span class="spacer"></span>
+      <button class="btn small" id="oepl1All" hidden>Move all to OEPL2…</button><button class="btn small" id="oepl1Scan">Look again</button></header>
+      <div class="body flush" id="oepl1Found"></div></div>
     <div class="panel" id="legacyPanel"><header><h3>Legacy OEPL1 tags heard</h3><span class="small muted">read-only: the APs listen to OEPL1 tags but never answer them</span></header>
       <div class="body flush" id="legacy"></div></div>`;
   bindSummary($("#sum", el), ctx.go);
   $("#addAp", el).addEventListener("click", addDialog);
+  bindOepl1(el);
   $("#fwLib", el)?.addEventListener("click", libraryDialog);
   const grid = $("#apgrid", el);
   grid.addEventListener("click", e => onAct(e, ctx));
@@ -170,6 +174,98 @@ function claimDialog(p) {
       onClose: () => resolve(yes),
       buttons: [{ text: "Cancel" }, { text: "Set up over the network", cls: "primary", onClick: dd => { yes = true; dd.close(); } }],
     });
+  });
+}
+
+// ---- OEPL1 APs the coordinator found on the network (GET /api/aps/oepl1-found): each can move with one confirmation
+const MOVE_WARNING = `<b>This can only be undone by flashing OEPL1 by hand.</b> The AP gets the OEPL2 firmware on its ESP32-S3, then writes the OEPL2 AP
+  firmware to its ESP32-C6 radio, and this coordinator sets it up. Its OEPL1 tags stop being served by it (OEPL1 tags can move to OEPL2 from the OEPL1 tags list).
+  Its WiFi settings are kept. Going back to OEPL1 means flashing the OEPL1 firmware yourself, over USB or as a file on the AP's new web page.`;
+let oepl1Found = null;
+
+function oepl1RowHTML(a) {
+  const p = a.probe || {}, j = a.job;
+  let status;
+  if (j && j.state === "done") status = `<span class="ok">moved: AP <span class="mono">${esc(j.mac || "")}</span></span>`;
+  else if (j && j.state === "failed") status = `<span class="err">${esc(j.error || "the move stopped")}</span> <button class="btn small" data-move="${esc(a.ip)}">Try again…</button>`;
+  else if (j) status = `<span class="small">${esc(j.step)}${j.percent ? " " + j.percent + "%" : ""}</span>`;
+  else if (p.kind !== "oepl1") status = `<span class="muted">${esc(p.error || "it doesn't answer as an OEPL1 AP")}</span>`;
+  else if (!p.supported) status = `<span class="muted">${esc(p.reason)}</span>`;
+  else status = `<button class="btn small danger" data-move="${esc(a.ip)}">Move to OEPL2…</button>`;
+  return `<tr><td data-l="AP"><b>${esc(a.alias || p.alias || "")}</b> <span class="mono">${esc(a.ip)}</span></td>
+    <td data-l="Board" class="mono">${esc(p.env || "?")}</td><td data-l="OEPL1" class="mono">${esc(p.version || "?")}</td>
+    <td data-l="Radio">${esc(p.radio || "?")}</td><td data-l="Channel">${a.channel || "–"}</td><td data-l="Tags">${a.tags ?? "–"}</td>
+    <td data-l="">${status}</td></tr>`;
+}
+
+function showOepl1(f) {
+  oepl1Found = f;
+  const panel = $("#oepl1Panel");
+  if (!panel) return;
+  const aps = (f && f.aps) || [];
+  panel.hidden = !aps.length && !(f && f.error);
+  $("#oepl1When").textContent = f.scanning ? "looking…" : f.error ? f.error : f.scanned_at ? "found " + new Date(f.scanned_at * 1000).toLocaleTimeString() : "";
+  const movable = aps.filter(a => a.probe && a.probe.supported && (!a.job || a.job.state === "failed"));
+  $("#oepl1All").hidden = movable.length < 2;
+  if (aps.length) {
+    let tb = $("#oepl1Found tbody");
+    if (!tb) {
+      $("#oepl1Found").innerHTML = `<table class="list"><thead><tr><th>AP</th><th>Board</th><th>OEPL1</th><th>Radio</th><th>Channel</th><th>Tags</th><th></th></tr></thead><tbody></tbody></table>`;
+      tb = $("#oepl1Found tbody");
+    }
+    keyed(tb, aps, a => a.ip + JSON.stringify(a.job || {}) + (a.probe || {}).kind, oepl1RowHTML);
+  }
+}
+
+function moveConfirm(aps) {
+  return new Promise(resolve => {
+    let ok = false;
+    modal({
+      title: aps.length > 1 ? `Move ${aps.length} OEPL1 access points to OEPL2?` : `Move ${aps[0].alias || aps[0].ip} to OEPL2?`,
+      body: `<div class="stack"><div>${aps.map(a => `<div class="mono">${esc(a.alias || "")} ${esc(a.ip)} · ${esc(a.probe.env)}</div>`).join("")}</div>
+        <div class="warn" style="padding:8px 10px;border-left:3px solid var(--poor);background:var(--soft);border-radius:4px">${MOVE_WARNING}</div>
+        <label class="check"><input type="checkbox" id="mvOk"> I understand: move ${aps.length > 1 ? "these APs" : "this AP"} to OEPL2</label></div>`,
+      onClose: () => resolve(ok),
+      buttons: [{ text: "Cancel" }, { text: "Move to OEPL2", cls: "danger solid", onClick: d => {
+        if (!d.querySelector("#mvOk").checked) { toast("Tick the box first: the move can't be undone from here.", "error"); return; }
+        ok = true; d.close(); } }],
+    });
+  });
+}
+
+async function startMoves(aps) {
+  for (const a of aps) {
+    try { await post("/api/aps/oepl1-migrate", { ip: a.ip, name: a.alias || "" }); }
+    catch (err) { toast(`${a.ip}: ${err.message}`, "error"); }
+  }
+  toast(aps.length > 1 ? `Moving ${aps.length} APs: about a minute each.` : "Moving: about a minute.");
+  showOepl1(await get("/api/aps/oepl1-found"));  // (the next poll, 3 s from here on, follows the moves)
+}
+
+function bindOepl1(el) {
+  const load = async () => { try { showOepl1(await get("/api/aps/oepl1-found")); } catch (_) { /* next time */ } };
+  load();
+  const timer = setInterval(() => { if (!document.body.contains(el) || !$("#oepl1Panel", el)) clearInterval(timer); else load(); }, 10000);
+  $("#oepl1Scan", el).addEventListener("click", async e => {
+    e.target.disabled = true;
+    $("#oepl1Panel", el).hidden = false;
+    $("#oepl1When", el).textContent = "looking…";
+    try {
+      const f = await post("/api/aps/oepl1-found/scan", {});
+      showOepl1(f);
+      if (!f.aps.length) toast(f.error || "No OEPL1 access point answered on this network.", f.error ? "error" : "info");
+    } catch (err) { toast(err.message, "error"); }
+    e.target.disabled = false;
+  });
+  $("#oepl1All", el).addEventListener("click", async () => {
+    const aps = ((oepl1Found && oepl1Found.aps) || []).filter(a => a.probe && a.probe.supported && (!a.job || a.job.state === "failed"));
+    if (aps.length && await moveConfirm(aps)) startMoves(aps);
+  });
+  $("#oepl1Found", el).addEventListener("click", async e => {
+    const b = e.target.closest("[data-move]");
+    if (!b) return;
+    const a = ((oepl1Found && oepl1Found.aps) || []).find(x => x.ip === b.dataset.move);
+    if (a && await moveConfirm([a])) startMoves([a]);
   });
 }
 

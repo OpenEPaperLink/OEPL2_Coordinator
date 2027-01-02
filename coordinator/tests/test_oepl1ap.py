@@ -41,6 +41,10 @@ class TestProbe(unittest.TestCase):
         with mock.patch.object(oepl1ap, "http_json", return_value=dict(OEPL1_SYSINFO)):
             p = oepl1ap.probe("http://10.0.0.5/")
         self.assertEqual((p["kind"], p["ip"], p["supported"], p["board"]), ("oepl1", "10.0.0.5", True, "yellow"))
+        for env, board in (("OpenEPaperLink_Mini_AP_v4", "mini-v4"), ("ESP32_S3_C6_NANO_AP", "c6-nano")):
+            with mock.patch.object(oepl1ap, "http_json", return_value=dict(OEPL1_SYSINFO, env=env)):
+                p = oepl1ap.probe("10.0.0.5")
+            self.assertEqual((p["supported"], p["board"]), (True, board))
 
     def test_oepl1_other_board(self):
         with mock.patch.object(oepl1ap, "http_json", return_value=dict(OEPL1_SYSINFO, env="ESP32_S3_16_8_LILYGO_AP")):
@@ -104,6 +108,53 @@ class TestSideChannel(unittest.TestCase):
         self.assertEqual(i["radio"], {"state": "running", "version": "0311", "percent": 0})
         self.assertEqual(i["link"], {"connected": True, "peer": "10.0.0.2"})
         self.assertNotIn("future", i)
+
+
+class TestDiscovery(unittest.TestCase):
+    def reply(self, ip="10.0.0.9", alias=b"kitchen", ch=25, tags=3, ver=0x25, udp=1, cut=0):
+        b = bytes([oepl1ap.PKT_APLIST_REPLY]) + oepl1ap.APLIST.pack(bytes(map(int, ip.split("."))), alias, ch, tags, ver, udp)
+        return b[:len(b) - cut]
+
+    def test_request_layout(self):
+        r = oepl1ap.aplist_request("10.0.0.2")
+        self.assertEqual((r[0], r[1:5], len(r), r[-1]), (0x80, bytes([10, 0, 0, 2]), 1 + 41, 1))  # udpVersion 1
+
+    def test_reply(self):
+        self.assertEqual(oepl1ap.parse_aplist_reply(self.reply(), "10.0.0.9"),
+                         {"ip": "10.0.0.9", "alias": "kitchen", "channel": 25, "tags": 3, "radio_version": 0x25})
+        old = oepl1ap.parse_aplist_reply(self.reply(cut=1), "10.0.0.9")  # older firmware: no udpVersion
+        self.assertEqual(old["channel"], 25)
+        self.assertIsNone(oepl1ap.parse_aplist_reply(oepl1ap.aplist_request(), "10.0.0.2"))  # our own request
+        self.assertIsNone(oepl1ap.parse_aplist_reply(b"\x81short", "10.0.0.9"))
+
+    def test_broadcast_address(self):
+        self.assertEqual(oepl1ap._broadcast("192.168.7.150", "255.255.255.0"), "192.168.7.255")
+        self.assertEqual(oepl1ap._broadcast("192.168.1.7", "255.255.0.0"), "192.168.255.255")
+        self.assertEqual(oepl1ap._broadcast("192.168.1.7", None), "192.168.1.255")
+
+    def test_scan_probes_what_answers(self):
+        m = oepl1ap.Migrator(mock.Mock())
+        heard = [{"ip": "10.0.0.9", "alias": "kitchen", "channel": 25, "tags": 3, "radio_version": 0x25}]
+        with mock.patch.object(oepl1ap, "discover", return_value=heard), \
+                mock.patch.object(oepl1ap, "http_json", return_value=dict(OEPL1_SYSINFO)):
+            f = m.scan()
+        self.assertFalse(f["scanning"])
+        self.assertEqual(len(f["aps"]), 1)
+        a = f["aps"][0]
+        self.assertEqual((a["ip"], a["alias"], a["probe"]["kind"], a["probe"]["supported"], a["job"]),
+                         ("10.0.0.9", "kitchen", "oepl1", True, None))
+        self.assertEqual(m.coord.event.call_count, 1)  # told once ...
+        with mock.patch.object(oepl1ap, "discover", return_value=heard), \
+                mock.patch.object(oepl1ap, "http_json", return_value=dict(OEPL1_SYSINFO)):
+            m.scan()
+        self.assertEqual(m.coord.event.call_count, 1)  # ... not on every look
+
+    def test_scan_error_is_kept(self):
+        m = oepl1ap.Migrator(mock.Mock())
+        with mock.patch.object(oepl1ap, "discover", side_effect=OSError("port 16033 in use")):
+            f = m.scan()
+        self.assertIn("16033", f["error"])
+        self.assertFalse(f["scanning"])
 
 
 if __name__ == "__main__":

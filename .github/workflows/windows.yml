@@ -92,7 +92,8 @@ jobs:
           $acl = (Get-Acl "$env:ProgramData\OEPL2 Coordinator").Access | ForEach-Object { "$($_.IdentityReference)" }
           "data folder access: $($acl -join ', ')"
           if ($acl -match "Users") { throw "the data folder is readable by Users" }
-          if (-not (Get-NetFirewallRule -DisplayName "OEPL2 Coordinator" -ErrorAction SilentlyContinue)) { throw "no firewall rule" }
+          $rules = @(Get-NetFirewallRule -DisplayName "OEPL2 Coordinator" -ErrorAction SilentlyContinue)
+          if ($rules.Count -ne 2) { throw "expected 2 firewall rules (TCP web UI, UDP 16033), got $($rules.Count)" }
           # an update over it: the service again, the data kept
           $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($p.ExitCode) { throw "update: setup exit code $($p.ExitCode)" }

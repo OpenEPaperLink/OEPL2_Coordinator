@@ -1617,7 +1617,7 @@ class Coordinator:
             except Exception as e:  # noqa: BLE001
                 st["state"], st["error"] = "failed", str(e)
                 self.event(None, "AP %s: firmware update failed: %s" % (self.ap_name(mac), e), kind="ap", level="warn")
-            self.bus.publish("ap", {"mac": mac})
+            # (the web UI hears of it from the snapshot publisher, as a whole AP record)
         threading.Thread(target=run, daemon=True).start()
         return st
 
@@ -2304,7 +2304,7 @@ class Coordinator:
         self.event(None, "AP %s: channels measured; quietest free channel %d (%s)" % (self.ap_name(mac), rec["channel"],
                                                                                     rec["why"]), kind="ap")
         fixed = (self.state.get("ap_channel_fixed") or {}).get(mac)
-        if s["auto"] and not fixed and rec["channel"] != cur and self.ap_tag_count(mac) == 0:
+        if s["auto"] and not fixed and rec["channel"] != cur and self.ap_tag_count(mac) == 0 and mac in self.ap_cfg:
             self.set_ap(mac, channel=rec["channel"], by_hand=False)
             s["applied"] = rec["channel"]
 
@@ -2523,6 +2523,7 @@ class Coordinator:
                 link.stop()
             self.ap_cfg.pop(mac, None)
             self.state["ap_channels"].pop(mac, None)
+            self.scans.pop(mac, None)  # (a measurement that was running: its results belong to no AP now)
             aps = self._read_aps()
             aps.pop(mac, None)
             self._write_aps(aps)

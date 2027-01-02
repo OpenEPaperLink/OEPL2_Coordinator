@@ -45,6 +45,7 @@ def main():
     coord.migrator.web_port = a.port  # an OEPL1 AP downloads its OEPL2 firmware from this port
     coord.migrator.public_url = a.public_url.rstrip("/")  # ... or from this address
     coord.side.start()
+    coord.migrator.start_discovery()  # OEPL1 APs on the network, for the Access points page
     auth = Auth(a.data)
     if auth.needs_setup():
         logging.info("no users yet: open the web UI to create the first account (or: users.py add NAME)")

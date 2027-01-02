@@ -39,6 +39,12 @@ class TestRelease(unittest.TestCase):
         self.assertNotIn(AP, self.c.links)
         self.assertTrue(any("released" in e["text"] for e in self.c.events))
 
+    def test_removing_drops_a_running_measurement(self):
+        self.c.scans[AP] = {"state": "running", "started": time.time(), "auto": True, "results": {}}
+        self.c.remove_ap(AP)
+        self.assertNotIn(AP, self.c.scans)
+        self.c._scan_watch(time.time() + 3600)  # (the housekeeping that used to fail on it)
+
     def test_refused_keeps_it(self):
         self.answer(2)
         with self.assertRaisesRegex(ValueError, "could not store"):

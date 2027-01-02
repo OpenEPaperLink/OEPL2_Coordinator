@@ -45,7 +45,7 @@ export function connect() {
   es.addEventListener("snapshot", e => { S.live = true; applySnapshot(JSON.parse(e.data)); });
   es.addEventListener("tag", e => { const t = JSON.parse(e.data); S.tags.set(t.mac, t); changed("tags"); });
   es.addEventListener("tag_removed", e => { S.tags.delete(JSON.parse(e.data).mac); changed("tags"); });
-  es.addEventListener("ap", e => { const a = JSON.parse(e.data); S.aps.set(a.mac, a); changed("aps"); });
+  es.addEventListener("ap", e => { const a = JSON.parse(e.data); if (!a.mac) return; S.aps.set(a.mac, a); changed("aps"); });
   es.addEventListener("ap_removed", e => { S.aps.delete(JSON.parse(e.data).mac); changed("aps"); });
   es.addEventListener("summary", e => { S.summary = JSON.parse(e.data); changed("summary"); });
   es.addEventListener("pairing", e => { S.pairing = JSON.parse(e.data); changed("pairing"); });
