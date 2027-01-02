@@ -2,6 +2,18 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.9.1
+
+- **Docker:** the coordinator as a container image, `ghcr.io/openepaperlink/oepl2-coordinator` (amd64 and arm64),
+  with a `docker-compose.yml`: host networking, the data in a volume, the time zone for quiet hours, and the lines
+  for access points on USB (Linux hosts). See the README and the user guide ("Installing with Docker").
+- **Access points on USB are known by their serial number:** without `/dev/serial/by-id` (in a container, on
+  Windows or macOS) the coordinator finds them through their USB id and keeps them as `usb:<serial number>`; an AP
+  kept under a by-id path is found by its serial number where that path isn't there. `COMn` is accepted as a path.
+- **Options from the environment:** `OEPL2_HOST`, `OEPL2_PORT`, `OEPL2_DATA`, `OEPL2_CHANNEL`, and the new
+  `--public-url` / `OEPL2_PUBLIC_URL`: how the network reaches the coordinator (behind NAT or a port mapping), for
+  the download an OEPL1 access point makes when it is moved to OEPL2.
+
 ## 2.9.0
 
 - **Battery type** (expert settings, for tags whose firmware reports one: identify TLV 19): primary cells or NiMH.
