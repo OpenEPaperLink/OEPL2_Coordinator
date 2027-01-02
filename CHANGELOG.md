@@ -2,6 +2,18 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.10.0
+
+- **Windows installer** (`OEPL2-Coordinator-Setup-2.10.0.exe`, attached to the release; not signed yet, so Windows
+  warns: *More info*, *Run anyway*): the coordinator as a Windows service with its own Python, the data in
+  `C:\ProgramData\OEPL2 Coordinator\data` (only SYSTEM and Administrators may read it), a Start menu link to the web
+  UI, and optionally a firewall rule. Updating: run a newer installer; the data stays. Built, installed and checked by
+  CI on Windows for every change; ready for code signing (SignPath) once that is set up.
+- **Moving an AP to another coordinator:** *Remove* now offers **Release it**: the AP (firmware 0312 or later)
+  erases its link key and restarts, and another coordinator can claim it within 10 minutes (*Add access point, By
+  path*, no link key). Before, only a reflash or USB could do that. API: `DELETE /api/aps/{mac}?release=1`.
+- The coordinator's tests also run on Windows.
+
 ## 2.9.1
 
 - **Docker:** the coordinator as a container image, `ghcr.io/openepaperlink/oepl2-coordinator` (amd64 and arm64),

@@ -38,6 +38,10 @@ AP_FW_ON_DEMAND = 0x0303  # AP fw from which images are fetched chunk by chunk (
 AP_FW_TXPOWER = 0x0308    # AP fw with M_TX_POWER
 AP_FW_SCAN = 0x030D       # AP fw with M_SCAN / E_SCAN (channel measurement)
 M_SCAN, E_SCAN = 0x35, 0xB4
+M_RELEASE, E_RELEASED = 0x36, 0xB5  # AP fw 0312: erase the link key and restart claimable (spec/12 "Release")
+RELEASE_BODY = b"OEPL2-RELEASE"
+AP_FW_RELEASE = 0x0312
+RELEASE_STATUS = {1: "the AP refused the release", 2: "the AP could not store it (it keeps its key)"}
 TX_POWER_DEFAULT, TX_POWER_MIN, TX_POWER_MAX = 10, -24, 20  # dBm; the ESP32-C6/H2 802.15.4 radio's range
 STATS_FIELDS = ("block_reqs", "served", "deferred", "waits", "pend_served", "need_sent", "chunk_in", "chunk_evict",
                 "tag_evict", "key_ask")

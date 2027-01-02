@@ -9,7 +9,7 @@ name: windows
 #   release    on a version tag: attach the installer (signed if there is one, else unsigned) to the release
 on:
   push:
-    branches: [main, windows-installer]  # (windows-installer: while it is being built; drop it at the merge)
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

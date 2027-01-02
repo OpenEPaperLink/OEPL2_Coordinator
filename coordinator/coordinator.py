@@ -75,6 +75,7 @@ class Coordinator:
         self.statefile = os.path.join(datadir, "state.json")
         self.apsfile = os.path.join(datadir, "aps.json")
         self.lock = threading.RLock()
+        self._release_wait = {}  # AP mac -> {done: Event, status}: release_ap() waiting for E_RELEASED
         self.bus = bus or eventbus.EventBus()
         self.events = collections.deque(maxlen=EVENTS_MAX)
         self._evid = 0
@@ -476,6 +477,12 @@ class Coordinator:
         if et == aplink.E_TXPOWER:
             if p:
                 link.tx_applied = struct.unpack("b", p[:1])[0]
+            return
+        if et == aplink.E_RELEASED:  # release_ap() waits for it
+            w = self._release_wait.get(ap)
+            if w:
+                w["status"] = p[0] if p else 1
+                w["done"].set()
             return
         if et == aplink.E_SCAN:
             self._scan_result(ap, p)
@@ -2484,6 +2491,30 @@ class Coordinator:
                                                       "OFF (it stops answering tags; they move to another AP)"),
                            kind="ap", level="info" if cfg["rf_enabled"] else "warn")
             return dict(cfg, psk=None)
+
+    def release_ap(self, mac, timeout=6):
+        """Let the AP go (spec/12 "Release"): it erases its link key and restarts, claimable by another coordinator
+        for 10 minutes. Then it is removed here. ValueError when it can't (not connected, older firmware, refused):
+        nothing is removed then."""
+        link = self.links.get(mac)
+        if not link or not link.up:
+            raise ValueError("the AP must be connected to be released (or remove it without releasing)")
+        if (link.fw or 0) < aplink.AP_FW_RELEASE:
+            raise ValueError("releasing needs AP firmware %04x or later (it runs %04x): update it first, or remove it "
+                             "without releasing" % (aplink.AP_FW_RELEASE, link.fw or 0))
+        w = self._release_wait[mac] = {"done": threading.Event(), "status": None}
+        try:
+            link.send(aplink.M_RELEASE, aplink.RELEASE_BODY)
+            if not w["done"].wait(timeout):
+                raise ValueError("the AP did not confirm the release: it still has its key")
+        finally:
+            self._release_wait.pop(mac, None)
+        if w["status"]:
+            raise ValueError(aplink.RELEASE_STATUS.get(w["status"], "the release failed (%d)" % w["status"]))
+        name = self.ap_name(mac)
+        self.remove_ap(mac)
+        self.event(None, "AP %s released: its link key is erased; another coordinator can claim it in the next 10 "
+                   "minutes (Add access point, By path, no link key)" % name, kind="ap", level="warn")
 
     def remove_ap(self, mac):
         with self.lock:

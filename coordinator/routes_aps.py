@@ -209,6 +209,14 @@ def setup(app, ctx):
 
     @r.delete("/api/aps/{mac}")
     async def remove(req):
+        """?release=1: release it first (spec/12), so another coordinator can claim it; nothing is removed when that
+        fails."""
+        if req.query.get("release") in ("1", "true"):
+            try:
+                await blocking(c.release_ap, req.match_info["mac"])
+            except ValueError as e:
+                return err(str(e))
+            return ok(released=True)
         c.remove_ap(req.match_info["mac"])
         return ok()
 

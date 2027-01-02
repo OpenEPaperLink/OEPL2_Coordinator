@@ -129,9 +129,24 @@ async function onAct(e, ctx) {
         hint: "E.g. /dev/serial/by-id/… or usb:<serial number> for USB (COM3 on Windows), or socket://192.168.1.20:4732 for a TCP-to-UART bridge. The AP keeps its link key." }], "Reconnect");
       if (v) { await patch("/api/aps/" + mac, { target: v.target }); toast("Reconnecting on the new path."); }
     } else if (act === "remove") {
-      if (await confirmDialog("Remove " + ap.name + "?", "The coordinator stops using it; its tags look for another AP.", "Remove", true)) {
-        await del("/api/aps/" + mac);
-        toast("Removed.");
+      // Release (AP fw 0312, spec/12): the AP erases its link key, so another coordinator can claim it
+      const canRelease = ap.up && parseInt(ap.fw || "0", 16) >= 0x0312;
+      const choice = await new Promise(resolve => {
+        let res = null;
+        modal({
+          title: "Remove " + ap.name + "?",
+          body: `<p style="margin:0 0 10px">The coordinator stops using it; its tags look for another AP.</p>
+            <label class="check"><input type="checkbox" id="rmRelease" ${canRelease ? "" : "disabled"}> Release it, so another coordinator can claim it</label>
+            <p class="small muted" style="margin:6px 0 0">${canRelease
+              ? "The AP erases its link key and restarts. Another coordinator can then claim it within 10 minutes: <i>Add access point, By path</i>, without a link key. Without releasing, the AP keeps its key and only this coordinator can use it."
+              : ap.up ? "Releasing needs AP firmware 0312 or later." : "Releasing needs the AP to be connected."}</p>`,
+          onClose: () => resolve(res),
+          buttons: [{ text: "Cancel" }, { text: "Remove", cls: "danger solid", onClick: d => { res = { release: d.querySelector("#rmRelease").checked }; d.close(); } }],
+        });
+      });
+      if (choice) {
+        await del("/api/aps/" + mac + (choice.release ? "?release=1" : ""));
+        toast(choice.release ? "Released and removed: claim it on the other coordinator within 10 minutes." : "Removed.");
       }
     }
   } catch (err) { toast(err.message, "error"); }
