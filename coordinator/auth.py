@@ -34,6 +34,91 @@ MIN_PASSWORD = 8
 COOKIE = "oepl2_session"
 CSRF_HEADER = "X-Requested-With"
 
+# ---- what an API key may do. A key without "rights" (made before they existed, or "Full access") may do all a
+# user may. A key with rights may only call the routes below that need one of its rights; anything not listed
+# (users, API keys, passwords) needs full access.
+RIGHTS = [  # (id, group, label)
+    ("tags.view", "Tags", "See tags, their status, queue and pictures"),
+    ("tags.images", "Tags", "Send images, segments, LED patterns and NFC content (and cancel queued ones)"),
+    ("tags.manage", "Tags", "Tag settings and commands: name, interval, refresh, firmware, unpair, forget"),
+    ("tags.pair", "Tags", "Pairing: the pairing window, pairing codes, the setup wizard"),
+    ("aps.view", "Access points", "See access points, their statistics and firmware"),
+    ("aps.manage", "Access points", "Add, change, update and remove access points; OEPL1 access points and tags"),
+    ("activity.view", "Activity", "See the activity log"),
+    ("settings.view", "Settings", "See the settings and the firmware libraries"),
+    ("settings.manage", "Settings", "Change settings, firmware sources and libraries; debug bundles"),
+]
+RIGHT_IDS = [r[0] for r in RIGHTS]
+PRESETS = [  # (id, label, rights or None = full)
+    ("full", "Full access (everything its user may do)", None),
+    ("tags_images", "See tags and send images", ["tags.view", "tags.images"]),
+    ("read", "Read only: see everything", ["tags.view", "aps.view", "activity.view", "settings.view"]),
+]
+_M = "[0-9a-fA-F:]+"
+_RULES = [  # (methods, path regex, right); the first that matches decides
+    ("GET", r"/api/(version|auth/status)", ""),  # anyone signed in
+    ("POST", r"/api/auth/logout", ""),
+    ("GET", r"/api/tags(/%s(/queue|/debug-bundle)?)?" % _M, "tags.view"),
+    ("GET", r"/api/images/\d+\.png", "tags.view"),
+    ("GET", r"/api/pairing", "tags.view"),
+    ("POST", r"/api/tags/%s/(image|preview|segments|segments/preview|led|nfc|nfc/preview)" % _M, "tags.images"),
+    ("POST", r"/api/uploads", "tags.images"),
+    ("DELETE", r"/api/tags/%s/queue/[^/]+" % _M, "tags.images"),
+    ("PATCH", r"/api/tags/%s" % _M, "tags.manage"),
+    ("POST", r"/api/tags/%s/(settings|command|firmware)" % _M, "tags.manage"),
+    ("POST", r"/api/tags/%s/code" % _M, "tags.pair"),
+    ("POST", r"/api/pairing", "tags.pair"),
+    ("GET", r"/api/setup", "tags.pair"),
+    ("POST", r"/api/setup/.*", "tags.pair"),
+    ("GET", r"/api/(aps(/.*)?|usb)", "aps.view"),
+    ("POST|PUT|PATCH|DELETE", r"/api/(aps(/.*)?|usb/flash)", "aps.manage"),
+    ("GET", r"/api/oepl1", "aps.view"),
+    ("POST|PUT|PATCH|DELETE", r"/api/oepl1(/.*)?", "aps.manage"),
+    ("GET", r"/api/activity", "activity.view"),
+    ("GET", r"/api/(settings|firmware/tag)", "settings.view"),
+    ("PUT|POST", r"/api/(settings|quiet)", "settings.manage"),
+    ("POST|PUT|DELETE", r"/api/firmware(/.*)?", "settings.manage"),
+    ("GET", r"/api/debug-bundle", "settings.manage"),
+]
+_RULES = [(set(m.split("|")), re.compile(p + "$"), r) for m, p, r in _RULES]
+# the live event stream and /api/state carry everything the UI shows: what a limited key gets of it
+STREAM_RIGHTS = {"tag": "tags.view", "tag_new": "tags.view", "tag_removed": "tags.view", "pairing": "tags.view",
+                 "ap": "aps.view", "ap_removed": "aps.view", "oepl1": "aps.view", "oepl1_enabled": "aps.view",
+                 "activity": "activity.view", "summary": "tags.view", "settings": "settings.view",
+                 "oepl1_compat": "settings.view"}
+SNAPSHOT_RIGHTS = {"tags": "tags.view", "pairing": "tags.view", "summary": "tags.view", "aps": "aps.view",
+                   "oepl1": "aps.view", "oepl1_enabled": "aps.view", "events": "activity.view",
+                   "quiet": "settings.view", "oepl1_compat": "settings.view"}
+
+
+def right_for(method, path):
+    """The right a route needs: "" (anyone signed in), a right id, or None (full access only)."""
+    for ms, rx, r in _RULES:
+        if method in ms and rx.match(path):
+            return r
+    return None
+
+
+def allowed(rights, method, path):
+    """May a key with these rights (None: full access) call this route? /api/events and /api/state are allowed to
+    any key with a right: what they carry is cut to its rights (STREAM_RIGHTS, SNAPSHOT_RIGHTS)."""
+    if rights is None:
+        return True
+    if method == "GET" and path in ("/api/events", "/api/state"):
+        return bool(rights)
+    need = right_for(method, path)
+    return need == "" or (need is not None and need in rights)
+
+
+def clean_rights(rights):
+    """None (full access) or a sorted list of known right ids."""
+    if rights is None:
+        return None
+    bad = [r for r in rights if r not in RIGHT_IDS]
+    if bad:
+        raise ValueError("unknown right(s): %s" % ", ".join(bad))
+    return sorted(set(rights), key=RIGHT_IDS.index)
+
 
 def hash_password(password, salt=None, params=None):
     salt = salt or os.urandom(16)
@@ -251,7 +336,8 @@ class Auth:
                 self._save()
 
     # ---- API keys
-    def create_key(self, user, label=""):
+    def create_key(self, user, label="", rights=None):
+        rights = clean_rights(rights)
         with self.lock:
             self._fresh()
             if user not in self.data["users"]:
@@ -259,7 +345,7 @@ class Auth:
             key = KEY_PREFIX + secrets.token_urlsafe(32)
             kid = secrets.token_hex(4)
             info = {"user": user, "label": (label or "").strip()[:60], "hash": _sha(key), "prefix": key[:10],
-                    "created": self.clock(), "last_used": None}
+                    "created": self.clock(), "last_used": None, "rights": rights}
             self.data["keys"][kid] = info
             self._save()
         return key, dict(self._key_public(kid, info))
@@ -267,7 +353,7 @@ class Auth:
     @staticmethod
     def _key_public(kid, k):
         return {"id": kid, "user": k["user"], "label": k["label"], "prefix": k["prefix"], "created": k["created"],
-                "last_used": k["last_used"]}
+                "last_used": k["last_used"], "rights": k.get("rights")}
 
     def keys(self):
         with self.lock:
@@ -282,6 +368,11 @@ class Auth:
             self._save()
 
     def key_user(self, key):
+        r = self.key_info(key)
+        return r[0] if r else None
+
+    def key_info(self, key):
+        """(user, rights or None for full access) for a valid key, else None."""
         if not key or not key.startswith(KEY_PREFIX):
             return None
         h = _sha(key)
@@ -295,5 +386,5 @@ class Auth:
                     if not k["last_used"] or now - k["last_used"] > TOUCH_EVERY:
                         k["last_used"] = now
                         self._save()
-                    return k["user"]
+                    return k["user"], k.get("rights")
         return None

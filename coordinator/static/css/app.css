@@ -362,3 +362,50 @@ dialog > footer { padding: 12px 18px; border-top: 1px solid var(--line); display
 table.list .thumb.segthumb { background: none; box-shadow: none; overflow: hidden; }
 table.list .thumb[data-act], .drawer .shots[data-act] figure { cursor: pointer; }
 table.list .thumb.segthumb .segsvg { width: 100%; height: 100%; max-width: none; }
+/* the rights of a new API key */
+.rights { display: grid; gap: 10px; }
+.rights fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px 10px; margin: 0; display: grid; gap: 4px; }
+.rights legend { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px; }
+.rights input:disabled + * , .rights label:has(input:disabled) { opacity: .75; }
+#tfList { max-height: 460px; overflow: auto; }
+
+/* ---------- drawers (tag and AP): sections with a header line ---------- */
+.apcard.click { cursor: pointer; transition: box-shadow .15s, transform .15s; }
+.apcard.click:hover { box-shadow: 0 4px 14px rgba(16, 24, 40, .12); transform: translateY(-1px); }
+.drawer section.dsec { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; background: var(--card); }
+.drawer section.dsec > header { display: flex; align-items: center; gap: 8px; margin: -2px 0 10px; }
+.drawer section.dsec > header svg { width: 16px; height: 16px; color: var(--primary); flex: none; }
+.drawer section.dsec > header h4 { margin: 0; }
+.drawer section.dsec .row + .row { margin-top: 6px; }
+.drawer .body { gap: 14px; background: var(--soft); }
+dl.kv.wide { grid-template-columns: 118px 1fr; gap: 7px 12px; font-size: 13px; align-items: center; }
+dl.kv.wide dd { font-family: inherit; word-break: normal; }
+dl.kv.wide dd.mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.herofacts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.herofacts > div { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; }
+.herofacts span { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.herofacts b { font-size: 20px; line-height: 1.3; }
+.herofacts small { font-size: 11px; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--soft); border: 1px solid var(--line); color: var(--ink); }
+.chip:hover { border-color: var(--primary); }
+.cmdgroup { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.cmdgroup > .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); width: 100%; margin-top: 4px; }
+.meter { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.meter > i { display: block; height: 100%; border-radius: 99px; background: var(--ok); }
+.meter.low > i { background: var(--poor); }
+.lifegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
+.lifegrid > div { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; background: var(--soft); }
+.lifegrid > div.on { border-color: var(--primary); background: rgba(28, 126, 214, .08); }
+.lifegrid b { display: block; font-size: 13px; }
+.seenline { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: 13px; }
+.seenline .muted { font-size: 12px; }
+.drawer section.dhero { display: flex; flex-direction: column; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+.drawer .shots[data-act] figure img { transition: box-shadow .15s; }
+.drawer .shots[data-act] figure:hover img { box-shadow: 0 0 0 2px var(--primary); }
+dl.kv.wide dd { min-width: 0; }
+dl.kv.wide dd select, dl.kv.wide dd .input { max-width: 100%; }
+.drawer .shots .noimg.empty { width: 250px; max-width: 100%; border: 2px dashed var(--line); border-radius: 6px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 10px; background: var(--soft); }
+.drawer .shots[data-act] .noimg.empty:hover { border-color: var(--primary); color: var(--primary); }
+.up .stage { flex-direction: column; gap: 14px; }
+.drop.below { padding: 14px 20px; width: min(100%, 460px); background: var(--card); }

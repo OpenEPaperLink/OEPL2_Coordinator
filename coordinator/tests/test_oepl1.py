@@ -155,8 +155,23 @@ class TestBridge(unittest.TestCase):
         self.assertIn("no OEPL2 build", self.c.oepl1.check(OLD)[1])
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestCompat(unittest.TestCase):
+    """OEPL1 compatibility (Settings): on by default; off turns the OEPL1 tag answers off, and is kept."""
+    def test_off_and_kept(self):
+        d = tempdata({})
+        try:
+            c = coordinator.Coordinator(d)
+            c._stop = True
+            self.assertTrue(c.oepl1_compat)
+            c.oepl1.set_enabled(True)
+            c.set_oepl1_compat(False)
+            self.assertFalse(c.oepl1.enabled)
+            self.assertIs(c.snapshot(0)["oepl1_compat"], False)
+            c2 = coordinator.Coordinator(d)
+            c2._stop = True
+            self.assertFalse(c2.oepl1_compat)
+        finally:
+            cleanup(d)
 
 
 class TestMarkerNames(unittest.TestCase):
@@ -226,3 +241,7 @@ class TestUnhappy(TestBridge):
         l2 = FakeLink("02aa00fffe000002", fw=0x0305)
         self.c.oepl1.on_ready(l2)
         self.assertIn(OLD, [proto.mac_str(p[:8]) for p in l2.of(aplink.M_JOIN_SET)])
+
+
+if __name__ == "__main__":
+    unittest.main()

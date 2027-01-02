@@ -7,6 +7,7 @@ import { $, esc, icon, tickAgo } from "./util.js";
 import { showLogin } from "./login.js";
 import { checkPairPopup } from "./pairing.js";
 import { updateDrawer } from "./tagdetail.js";
+import { updateApDrawer } from "./apdetail.js";
 import * as dashboard from "./view-dashboard.js";
 import * as tags from "./view-tags.js";
 import * as aps from "./view-aps.js";
@@ -47,9 +48,10 @@ function route() {
     ctx.q = search.value.trim().toLowerCase();
     search.placeholder = SEARCHABLE[name] || SEARCHABLE.tags;
     ctx.view = name;
-    const el = $("#content");
-    el.innerHTML = "";
-    el._h = undefined;
+    // a fresh element for each page: listeners a page adds to it don't outlive the page (they piled up: one
+    // click on Revoke in Settings opened one dialog per visit)
+    const old = $("#content"), el = old.cloneNode(false);
+    old.replaceWith(el);
     v.mount(el, ctx);
     window.scrollTo(0, 0);
   }
@@ -93,6 +95,7 @@ function startApp(user) {
       const v = VIEWS[ctx.view];
       if (v) v.update(ctx, what);
       updateDrawer();
+      updateApDrawer();
       checkPairPopup();
     });
     setInterval(() => tickAgo(document), 1000);
@@ -119,11 +122,24 @@ async function init() {
     showLogin(false, startApp);
   });
   const search = $("#search");
+  // on a page without its own search (the dashboard): wait for a pause (or Enter), then open the page that has
+  // matches, tags first (a first letter used to jump to Tags at once, where an AP's name finds nothing)
+  let pending = null;
+  const elsewhere = () => {
+    clearTimeout(pending);
+    const q = search.value.trim().toLowerCase();
+    if (!q || SEARCHABLE[ctx.view]) return;
+    const apHit = [...S.aps.values()].some(a => [a.name, a.mac, a.path, a.chip].some(v => v && String(v).toLowerCase().includes(q)));
+    const page = !tags.matchesAny(q) && apHit ? "aps" : "tags";
+    qBy[page] = search.value;
+    go(page);
+  };
   search.addEventListener("input", () => {
     ctx.q = search.value.trim().toLowerCase();
-    if (!SEARCHABLE[ctx.view]) { qBy.tags = search.value; go("tags"); }
+    if (!SEARCHABLE[ctx.view]) { clearTimeout(pending); pending = setTimeout(elsewhere, 700); }
     else VIEWS[ctx.view].update(ctx, "search");
   });
+  search.addEventListener("keydown", e => { if (e.key === "Enter" && !SEARCHABLE[ctx.view]) elsewhere(); });
   search.addEventListener("keydown", e => { if (e.key === "Escape") { search.value = ""; search.dispatchEvent(new Event("input")); } });
   setAuthLost(loginAgain);
   let st;

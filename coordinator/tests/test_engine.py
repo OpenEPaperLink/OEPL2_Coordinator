@@ -361,6 +361,29 @@ class TestRemoveAllFirmware(Base):
         self.assertEqual(self.c.tagfw.list(), [])
 
 
+class TestCleanupFirmware(Base):
+    def test_tag_library_keeps_the_newest(self):
+        from test_tagfirmware import zbs_image
+        lib = self.c.tagfw
+        lib.add(zbs_image(ver=0x0010), "a.bin", source="https://example.org/r")
+        lib.add(zbs_image(ver=0x0011), "b.bin", source="https://example.org/r")  # newest from a source
+        lib.add(zbs_image(ver=0x0012), "c.bin")                                 # newest, an upload
+        lib.add(zbs_image(build="M2_ZBS_154_SSDVAR_BW", ver=0x0001), "d.bin")   # another build: its only one
+        removed = self.c.cleanup_firmware("tag")
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(sorted((e["build"], e["version"]) for e in lib.list()),
+                         [("M2_ZBS_154_SSDVAR_BW", 1), ("M2_ZBS_29_SSDVAR_BWR", 0x11), ("M2_ZBS_29_SSDVAR_BWR", 0x12)])
+
+    def test_ap_library_keeps_the_newest(self):
+        from test_oepl1ap import s3_image
+        for v in ("0001", "0002"):
+            self.c.fwlib.add_upload("s3-%s.bin" % v, s3_image(marker=b"OEPL2-BRIDGE/s3/yellow/%s\0" % v.encode()))
+        self.c.fwlib.add_upload("nano.bin", s3_image(marker=b"OEPL2-BRIDGE/s3/c6-nano/0001\0"))
+        self.assertEqual(len(self.c.cleanup_firmware("ap")), 1)
+        self.assertEqual(sorted((e["link"], e["version"]) for e in self.c.fwlib.list() if e["source"] == "upload"),
+                         [("c6-nano", "0001"), ("yellow", "0002")])
+
+
 class TestReportedImage(Base):
     def test_no_image_stored_after_pairing_again(self):
         # the tag shows image 7; after UNPAIR and pairing again it reports (TLV 12) that it has no image stored

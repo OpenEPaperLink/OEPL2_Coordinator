@@ -98,6 +98,7 @@ OEPL1_UDP_GROUP = "239.10.0.1"
 PKT_APLIST_REQ, PKT_APLIST_REPLY = 0x80, 0x81
 APLIST = struct.Struct("<4s32sBBHB")  # src(4) alias(32) channelId tagCount version(2) udpVersion, packed
 DISCOVER_S = 3.0
+ASK_TIMEOUT_S = 40  # a move: the AP asks for its firmware within this long after the update request, or it can't reach us
 DISCOVER_EVERY_S = 30 * 60
 
 
@@ -246,6 +247,10 @@ class Migrator:
     def scan(self):
         """Look for OEPL1 APs (discover()), then ask each what it is (probe(): board, supported). The result stays
         in self.found."""
+        if not self.coord.oepl1_compat:
+            with self.lock:
+                self.found.update(aps=[], error="OEPL1 compatibility is off (Settings)")
+            return self.found_view()
         with self.lock:
             busy = self.found["scanning"]
             self.found["scanning"] = True
@@ -295,7 +300,8 @@ class Migrator:
             time.sleep(15)
             while True:
                 try:
-                    self.scan()
+                    if self.coord.oepl1_compat:  # (off in Settings: no looking)
+                        self.scan()
                 except Exception:  # noqa: BLE001
                     log.exception("OEPL1 discovery")
                 time.sleep(DISCOVER_EVERY_S)
@@ -314,6 +320,8 @@ class Migrator:
         return best, self.coord.fwlib.read(best)
 
     def start(self, ip, name=""):
+        if not self.coord.oepl1_compat:
+            raise ValueError("OEPL1 compatibility is off (Settings)")
         p = probe(ip)
         if p["kind"] != "oepl1":
             raise ValueError("%s is not an OEPL1 AP (%s)" % (p["ip"], p.get("error") or p["kind"]))
@@ -449,9 +457,22 @@ class Migrator:
         if st != 200:
             raise ValueError("the AP refused the update: HTTP %d %s" % (st, text[:80]))
         t0 = time.time()
+        base = url.split("/migrate/")[0]
         while not d["done"]:
+            if d.get("wrong_from") and not d.get("asked"):
+                raise ValueError("the download came from %s, not from the AP's address %s: something between them (a "
+                                 "router doing NAT, a proxy) changes the address. Move the AP from a coordinator on the "
+                                 "same network. The AP still runs OEPL1: nothing changed" % (d["wrong_from"], d["ip"]))
+            if not d.get("asked") and time.time() - t0 > ASK_TIMEOUT_S:
+                raise ValueError(
+                    "the AP did not reach this coordinator at %s to download its new firmware. Likely: a firewall on this "
+                    "computer blocks it (on Windows: run the installer again and tick the firewall option, or allow port "
+                    "%s in Windows Defender Firewall), or the WiFi keeps its devices apart (client or AP isolation, a "
+                    "guest network), or that is not the address the AP can use (set it with --public-url, "
+                    "OEPL2_PUBLIC_URL). The AP still runs OEPL1: nothing changed, try again when it is fixed"
+                    % (base, urllib.parse.urlparse(base).port or 80))
             if time.time() - t0 > 180:
-                raise ValueError("the AP did not download the firmware (from %s)" % url.split("/migrate/")[0])
+                raise ValueError("the AP did not finish downloading the firmware (from %s)" % base)
             self._set(job, percent=int(d["sent"] * 100 / len(blob)))
             time.sleep(1)
         self._set(job, percent=100, state="installing", step="The AP writes the firmware")

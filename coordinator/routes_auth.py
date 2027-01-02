@@ -105,12 +105,26 @@ def setup(app, ctx):
     async def keys(req):
         return web.json_response(a.keys())
 
+    @r.get("/api/keys/rights")
+    async def key_rights(req):
+        """What a key can be allowed: {rights: [{id, group, label}], presets: [{id, label, rights (null = full)}]}."""
+        return web.json_response({"rights": [{"id": i, "group": g, "label": l} for i, g, l in authmod.RIGHTS],
+                                  "presets": [{"id": i, "label": l, "rights": r} for i, l, r in authmod.PRESETS]})
+
     @r.post("/api/keys")
     async def add_key(req):
+        """{label, rights?}: rights a list of right ids (GET /api/keys/rights); left out or null = full access."""
         b = await body_json(req)
-        key, info = a.create_key(req["user"], str(b.get("label", "")))
-        ctx.coord.event(None, "API key %s (%s) created by %s" % (info["id"], info["label"] or "-", req["user"]),
-                        kind="settings")
+        rights = b.get("rights")
+        if rights is not None and not isinstance(rights, list):
+            return err("rights: a list of right ids, or null for full access")
+        try:
+            key, info = a.create_key(req["user"], str(b.get("label", "")), rights)
+        except ValueError as e:
+            return err(str(e))
+        ctx.coord.event(None, "API key %s (%s) created by %s: %s" % (
+            info["id"], info["label"] or "-", req["user"], "full access" if info["rights"] is None
+            else ", ".join(info["rights"]) or "no rights"), kind="settings")
         return ok(key=key, **info)
 
     @r.delete("/api/keys/{kid}")

@@ -2,6 +2,38 @@
 
 The coordinator's versions (`VERSION` in `coordinator/version.py`). Each release's notes are its section here.
 
+## 2.12.0
+
+A reworked web UI, backups and API key rights.
+
+- **A tag's panel** (click a tag): its pictures, when it was last seen and when its next check-in is due, and *Check in
+  every* right below them; then its settings and commands, and sections for Display, Battery, LED, NFC, Radio,
+  Firmware and About. Expert options only show in expert mode.
+- **Battery life calculator:** how long the cells last with 12 pictures a day, for each check-in interval (tags that
+  report their power figures; the capacity from the tag or what you enter).
+- **The image dialog** opens with the picture the tag shows now.
+- **Access points as cards or a list** (columns you choose and size, remembered by your browser), and **an AP's
+  panel** (click the AP) with its radio, connection, firmware, tags and statistics.
+- **Choosing an AP's channel yourself:** *Automatic*, or 15, 20, 25 or 26; sharing a channel with another AP after a
+  confirmation.
+- **Backups:** *Settings → Backup* downloads one file, encrypted with a password you choose, with the tags and APs and
+  their keys, users, API keys, settings and the tags' pictures. *Restore…* shows what it holds, replaces everything,
+  keeps the old files and restarts the coordinator.
+- **API key rights:** a key can get full access, or only what you choose, grouped by page (for example *See tags and
+  send images*). Existing keys keep full access.
+- **OEPL1 compatibility** (*Settings*, on by default): off hides every OEPL1 option and stops the OEPL1 access point
+  search.
+- **Cleaning up firmware libraries:** a trash can on the tag firmware library, *Clean up* in the AP firmware library:
+  the newest of each stays.
+- **Moving an OEPL1 AP** that can't reach the coordinator (a firewall, client isolation on the WiFi) now stops within
+  a minute and says why; the AP stays on OEPL1.
+- *Add it* for an AP (By IP) whose radio is still starting stays clickable and asks the AP again.
+- Fixed: in *Settings*, revoking an API key opened one confirmation per earlier visit to the page (the second said
+  "no such key"); every page had this kind of leftover.
+- Fixed: searching on the dashboard jumped to *Tags* at the first letter; it now waits for a pause and opens *Tags* or
+  *Access points*, whichever has matches.
+- Fixed: the OEPL1 access points panel was hidden until one had been found, and with it *Look again*.
+
 ## 2.11.0
 
 - **OEPL1 access points are found on the network.** The coordinator looks for them the way they find each other

@@ -9,9 +9,11 @@ import logging
 from aiohttp import web
 
 
+import backup
 import debugbundle
 import version
-from webapp import blocking, body_json, err, identify, ok
+import auth as authmod
+from webapp import blocking, body_json, cut_snapshot, err, identify, ok
 
 log = logging.getLogger("web")
 KEEPALIVE = 15
@@ -27,7 +29,8 @@ async def _publisher(app):
     pairing, settings, oepl1. (Activity entries are published by the engine itself as they happen.)"""
     ctx = app["ctx"]
     c, bus = ctx.coord, ctx.bus
-    last = {"tags": {}, "aps": {}, "summary": None, "pairing": None, "quiet": None, "oepl1": None, "oepl1_enabled": None}
+    last = {"tags": {}, "aps": {}, "summary": None, "pairing": None, "quiet": None, "oepl1": None, "oepl1_enabled": None,
+            "oepl1_compat": None}
     while True:
         await asyncio.sleep(DIFF_EVERY)
         if not len(bus):
@@ -51,7 +54,7 @@ async def _publisher(app):
                 del last[key][m]
                 bus.publish(kind + "_removed", {"mac": m})
         for k, kind in (("summary", "summary"), ("pairing", "pairing"), ("quiet", "settings"), ("oepl1", "oepl1"),
-                        ("oepl1_enabled", "oepl1_enabled")):
+                        ("oepl1_enabled", "oepl1_enabled"), ("oepl1_compat", "oepl1_compat")):
             d = _dump(s[k])
             if d != last[k]:
                 last[k] = d
@@ -61,6 +64,52 @@ async def _publisher(app):
 def setup(app, ctx):
     c, a = ctx.coord, ctx.auth
     r = web.RouteTableDef()
+
+    # ---- backups (backup.py): full access only (they hold every key)
+    @r.post("/api/backup/export")
+    async def backup_export(req):
+        """{password} -> the encrypted backup file."""
+        b = await body_json(req)
+        try:
+            data = await blocking(backup.export, c, a, str(b.get("password") or ""))
+        except ValueError as e:
+            return err(str(e))
+        c.event(None, "backup downloaded by %s" % req["user"], kind="settings")
+        return web.Response(body=data, content_type="application/octet-stream", headers={
+            "Content-Disposition": 'attachment; filename="%s"' % backup.filename(c)})
+
+    async def _backup_form(req):
+        blob, pw = None, ""
+        async for part in await req.multipart():
+            if part.name == "file":
+                blob = await part.read()
+            elif part.name == "password":
+                pw = await part.text()
+        if not blob:
+            raise ValueError("no backup file")
+        return await blocking(backup.open_backup, blob, pw)
+
+    @r.post("/api/backup/inspect")
+    async def backup_inspect(req):
+        """multipart file, password -> what the backup holds: {created, coordinator, network, tags, aps, users, images}."""
+        try:
+            hdr, files = await _backup_form(req)
+        except ValueError as e:
+            return err(str(e))
+        return ok(backup=backup.summary(hdr, files), current_network=c.state.get("net_id"))
+
+    @r.post("/api/backup/restore")
+    async def backup_restore(req):
+        """multipart file, password -> replaces the tags, APs, users and settings with the backup's, and restarts."""
+        try:
+            hdr, files = await _backup_form(req)
+        except ValueError as e:
+            return err(str(e))
+        s = backup.summary(hdr, files)
+        c.event(None, "backup from %s restored by %s: restarting" % (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(s["created"] or 0)), req["user"]), kind="settings", level="warn")
+        backup.restore_later(c, a, files)
+        return ok(backup=s, restarting=True)
 
     @r.get("/api/debug-bundle")
     async def bundle(req):
@@ -80,7 +129,7 @@ def setup(app, ctx):
             n = int(req.query.get("events", 200))
         except ValueError:
             n = 200
-        return web.json_response(await blocking(c.snapshot, max(0, min(1000, n))))
+        return web.json_response(cut_snapshot(await blocking(c.snapshot, max(0, min(1000, n))), req.get("rights")))
 
     @r.get("/api/activity")
     async def activity(req):
@@ -96,7 +145,7 @@ def setup(app, ctx):
 
     @r.get("/api/settings")
     async def settings(req):
-        return web.json_response({"quiet": c.snapshot(0)["quiet"]})
+        return web.json_response({"quiet": c.snapshot(0)["quiet"], "oepl1_compat": c.oepl1_compat})
 
     async def _quiet(b):
         q = b.get("quiet", b)
@@ -108,7 +157,13 @@ def setup(app, ctx):
 
     @r.put("/api/settings")
     async def put_settings(req):
-        return await _quiet(await body_json(req))
+        """{quiet: {...}} and/or {oepl1_compat: bool}."""
+        b = await body_json(req)
+        if "oepl1_compat" in b:
+            await blocking(c.set_oepl1_compat, bool(b["oepl1_compat"]))
+            if "quiet" not in b:
+                return ok(oepl1_compat=c.oepl1_compat)
+        return await _quiet(b)
 
     @r.post("/api/quiet")
     async def quiet(req):  # older UI / scripts
@@ -118,6 +173,10 @@ def setup(app, ctx):
     async def events(req):
         """Server-sent events. ?kinds=tag,ap,activity filters; ?snapshot=0 skips the initial full state."""
         kinds = set(k for k in req.query.get("kinds", "").split(",") if k) or None
+        rights = req.get("rights")
+        if rights is not None:  # a limited API key: only the kinds its rights cover
+            mine = {k for k, need in authmod.STREAM_RIGHTS.items() if need in rights}
+            kinds = (kinds & mine) if kinds else mine
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
                                            "X-Accel-Buffering": "no"})
         await resp.prepare(req)
@@ -125,7 +184,7 @@ def setup(app, ctx):
         try:
             await resp.write(b"retry: 3000\n\n")
             if req.query.get("snapshot", "1") != "0":
-                s = await blocking(c.snapshot, 200)
+                s = cut_snapshot(await blocking(c.snapshot, 200), rights)
                 await resp.write(("event: snapshot\ndata: %s\n\n" % _dump(s)).encode())
             checked = time.monotonic()
             while True:

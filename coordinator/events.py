@@ -47,7 +47,7 @@ class EventBus:
             item = (self.seq, kind, data)
             subs = list(self._subs)
         for s in subs:
-            if s.kinds and kind not in s.kinds:
+            if s.kinds is not None and kind not in s.kinds:  # (an empty set: nothing)
                 continue
             try:
                 s.loop.call_soon_threadsafe(s._put, item)

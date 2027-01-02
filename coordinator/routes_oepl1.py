@@ -18,6 +18,8 @@ def setup(app, ctx):
     @r.put("/api/oepl1")
     async def put_(req):
         b = await body_json(req)
+        if b.get("enabled") and not c.oepl1_compat:
+            return err("OEPL1 compatibility is off (Settings)")
         with c.lock:
             c.oepl1.set_enabled(bool(b.get("enabled")))
             return ok(enabled=c.oepl1.enabled)
@@ -25,6 +27,8 @@ def setup(app, ctx):
     @r.post("/api/oepl1/{mac}/migrate")
     async def migrate(req):
         b = await body_json(req) if req.can_read_body else {}
+        if not c.oepl1_compat:
+            return err("OEPL1 compatibility is off (Settings)")
         try:
             with c.lock:
                 return ok(migration=c.oepl1.migrate(req.match_info["mac"], b.get("build") or None))

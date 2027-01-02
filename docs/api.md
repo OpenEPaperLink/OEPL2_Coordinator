@@ -37,8 +37,9 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 | `POST /api/users` | `{name, password}` | any logged-in user may add users (names: 1-32 of `A-Za-z0-9_.@-`; passwords ≥ 8) |
 | `DELETE /api/users/{name}` | | not the last user; ends their sessions, deletes their keys |
 | `POST /api/users/me/password` | `{old, new}` | ends the user's other sessions |
-| `GET /api/keys` | | `[{id, user, label, prefix, created, last_used}]` |
-| `POST /api/keys` | `{label}` | `{ok, key, id, user, label, prefix, created, last_used}`: `key` is shown only here |
+| `GET /api/keys` | | `[{id, user, label, prefix, created, last_used, rights}]` (`rights` null: full access) |
+| `GET /api/keys/rights` | | what a key can be allowed: `{rights: [{id, group, label}], presets: [{id, label, rights}]}` |
+| `POST /api/keys` | `{label, rights?}` | `{ok, key, id, user, label, prefix, created, last_used, rights}`: `key` is shown only here. `rights`: a list of right ids (`tags.view`, `tags.images`, `tags.manage`, `tags.pair`, `aps.view`, `aps.manage`, `activity.view`, `settings.view`, `settings.manage`); left out or null = full access. A key with rights gets 403 (naming the right it needs) outside them; users, keys, passwords and backups always need full access; `/api/events` and `/api/state` carry only what its rights cover |
 | `DELETE /api/keys/{id}` | | revoke |
 
 ## System
@@ -48,7 +49,10 @@ SHA-256 hash, and act as the user who created them. Deleting that user revokes t
 | `GET /api/version` | `{name: "oepl2-coordinator", version, api: 1, protocol: 2, network, user}`. A cheap way to validate a key |
 | `GET /api/state[?events=N]` | everything at once: `{coordinator, channel, tags: [Tag], aps: [AP], oepl1: [Legacy], quiet, pairing, summary, events: [Activity], now}` |
 | `GET /api/activity[?mac=&kind=a,b&after=ID&limit=N]` | activity entries, oldest first (in memory, last 1000) |
-| `GET /api/settings` / `PUT /api/settings` | `{quiet: {enabled, from: "HH:MM", to: "HH:MM", interval}}` (`POST /api/quiet` with the inner object still works) |
+| `GET /api/settings` / `PUT /api/settings` | `{quiet: {enabled, from: "HH:MM", to: "HH:MM", interval}}` (`POST /api/quiet` with the inner object still works); `{oepl1_compat: bool}`: OEPL1 compatibility (on by default; off: the APs don't answer OEPL1 tags, no OEPL1 AP search, OEPL1 moves refused) |
+| `POST /api/backup/export` | `{password}` (8+ characters) | the backup file (`.oepl2backup`, encrypted: scrypt + AES-256-GCM): tags and keys, APs and link keys, users and API keys (not sign-in sessions), settings, the tags' pictures. Full access only |
+| `POST /api/backup/inspect` | multipart `file`, `password` | `{backup: {created, coordinator, network, tags, aps, users, images}, current_network}` |
+| `POST /api/backup/restore` | multipart `file`, `password` | replaces all of that (the previous files go to `data/pre-restore-<time>/`) and restarts the coordinator: `{backup, restarting: true}` |
 | `GET /api/events` | server-sent events, see below |
 
 ## Tags
@@ -237,7 +241,7 @@ forgotten.
 | `GET /api/aps/{mac}/scan` | | the last channel measurement: `{ap, channel, choosable, other_aps: {channel: name}, fixed, groups, state (running/done/stopped/failed), started, channels, expected_s, auto, applied, recommendation: {channel, why, ranked}, results: [{channel, own, busy_share, share: {zigbee, thread, oepl2, other}, frames_per_s, avg_dbm, max_dbm, hist, listen_ms, samples, busy, zigbee/thread/oepl2: {frames, airtime_us, max_dbm}}]}` (OEPL2_Protocol spec/12 "Channel measurement") |
 | `POST /api/aps/{mac}/scan` | `{channels?, per_channel_ms?, apply?}` | measure channels (default all 11..26; AP fw 030D+). With tags the AP keeps them served, so it takes minutes; `apply`: switch to the recommended channel afterwards, only while the AP has no tags and its channel isn't set by hand. A newly added AP measures and chooses by itself |
 | `DELETE /api/aps/{mac}/scan` | | stop a running measurement |
-| `PATCH /api/aps/{mac}` | `{alias?, rf_enabled?, target?, tx_power?, channel?, paused?}` | `paused: true` closes the link and makes no connection attempts until `false` (another program needs the AP's port, e.g. a bootloader recovery through a TCP bridge; the AP view says `paused`); `channel`: one of 15, 20, 25, 26 that no other AP uses (the AP gets it with a new session; its tags find it by scanning; a channel set here is "fixed": no automatic choice afterwards); rename; switch its radio (`M_RF_ENABLE`, re-sent at every connect); move to another path (keeps the key); `tx_power` in dBm (-24..20, default 10): AP fw >= 0308 applies it at once (`M_TX_POWER`), older ones with a reconnect. The AP view has `tx_power`, `tx_power_applied` (what the radio reports) |
+| `PATCH /api/aps/{mac}` | `{alias?, rf_enabled?, target?, tx_power?, channel?, paused?}` | `paused: true` closes the link and makes no connection attempts until `false` (another program needs the AP's port, e.g. a bootloader recovery through a TCP bridge; the AP view says `paused`); `channel`: one of 15, 20, 25, 26 that no other AP uses, or another AP's with `share: true` (the AP gets it with a new session; its tags find it by scanning; a channel set here is "fixed": no automatic choice afterwards, the AP view says `channel_auto: false`), or `"auto"`: the coordinator chooses again after the next measurement; rename; switch its radio (`M_RF_ENABLE`, re-sent at every connect); move to another path (keeps the key); `tx_power` in dBm (-24..20, default 10): AP fw >= 0308 applies it at once (`M_TX_POWER`), older ones with a reconnect. The AP view has `tx_power`, `tx_power_applied` (what the radio reports) |
 | `DELETE /api/aps/{mac}` | `?release=1` | remove the AP. With release (AP fw 0312+, connected): first RELEASE (spec/12): the AP erases its link key and restarts, claimable by another coordinator for 10 minutes; `{released: true}`. If the AP doesn't confirm, nothing is removed (an error says why) |
 | `POST /api/aps/{mac}/pace` | `{gapq, ack}` | benchmark override (null = the tag's own) |
 | `POST /api/aps/{mac}/update` | `{file}` | AP firmware update over its link (AP fw ≥ 0303); progress in the AP's `ota` |
@@ -248,11 +252,13 @@ forgotten.
 | `GET /api/firmware/tag` | | the tag firmware library: `{files: [{id, name, chip, build, version, version_hex, sha256, size, source, requires, blocked}], sources, tag_urls: [{url, domain, allowed, tags, in_sources}], domains, auto_check, last_check, last_fetch}` |
 | `POST /api/firmware/tag` | multipart `file` | add a file to the tag firmware library (checked as OEPL2 tag firmware for one of the chips) |
 | `DELETE /api/firmware/tag/{id}` | | remove a library file |
+| `POST /api/firmware/tag/cleanup` | | keep the newest per build (and the newest from the release sources); remove the rest: `{removed: [name]}` |
 | `DELETE /api/firmware` | | remove every downloaded and uploaded firmware file, AP and tag (local builds stay, and the tag files an OEPL1 migration in flight needs): `{removed, kept}` |
 | `PUT /api/firmware/domains` | `{domain, allowed}` | allow (or stop allowing) firmware from tags' own URLs (identify TLV 09) on a domain. A tag's URL is only used for that tag's own build |
 | `PUT /api/firmware/auto_check` | `{on}` | check the sources once a day (default on; the first check comes 10 minutes after start). Nothing installs by itself |
 | `POST /api/aps/firmware/upload` | multipart `file` | add a file (must be OEPL2 AP firmware) |
 | `DELETE /api/aps/firmware/{id}` | | a downloaded or uploaded file |
+| `POST /api/aps/firmware/cleanup` | | keep the newest per chip, link and kind (update and full images apart); remove older downloads and uploads: `{removed: [file]}` |
 | `GET /api/usb` | | Espressif USB serial/JTAG devices: `{port, usb_mac, state: registered\|oepl2\|unknown\|flashing, mac?, chip?, fw?, flash?}` |
 | `POST /api/usb/flash` | `{port, file, name?}` | write a full image (esptool), then set the device up as an AP; progress in `flash` |
 

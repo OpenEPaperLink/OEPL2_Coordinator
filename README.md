@@ -7,9 +7,11 @@ a web UI and a REST API.
 Designed by **Jelmer Bruijn ([jjwbruijn](https://github.com/jjwbruijn))** and **Claude** (Anthropic).
 
 - **Web UI:** tags with live previews, drag-and-drop pictures (dithered for the tag's inks), pairing with the code the
-  tag shows, refresh modes, NFC content, LED patterns, battery and signal, access points, firmware updates for tags and
-  APs, OEPL1 tags moved to OEPL2 over the air.
-- **API:** everything the UI does, with API keys, plus a server-sent event stream ([docs/api.md](docs/api.md)).
+  tag shows, refresh modes, NFC content, LED patterns, battery and signal with a battery-life calculator, access points
+  (channels, statistics), firmware updates for tags and APs, OEPL1 tags and access points moved to OEPL2 over the air,
+  encrypted backups.
+- **API:** everything the UI does, with API keys (full access, or only the rights you give a key), plus a server-sent
+  event stream ([docs/api.md](docs/api.md)).
 - **Security:** each tag has its own key; images and commands are authenticated (and encrypted where the tag supports
   it). The web UI needs a login.
 

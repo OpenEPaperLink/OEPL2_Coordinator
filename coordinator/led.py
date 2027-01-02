@@ -98,13 +98,7 @@ def estimate(power, energy, interval_s, pictures, paired_at, refresh_mode, capac
            "pictures_per_day": round(per_day, 1), "picture_mC": None, "refresh_known": False, "energy": energy}
     if energy:
         kb = sum(p[1] for p in recent) / len(recent) / 1024 if recent else 0
-        uc = energy["image_uC"] + energy["per_kb_uC"] * kb
-        ref = energy["refresh_mC"].get(str(refresh_mode if refresh_mode is not None else 0))
-        if ref is None and len(energy["refresh_mC"]) == 1:  # one mode known: that one
-            ref = next(iter(energy["refresh_mC"].values()))
-        if ref is not None:
-            uc += ref * 1000
-            out["refresh_known"] = True
+        uc, out["refresh_known"] = picture_uC(energy, kb, refresh_mode)
         pic_ua = per_day * uc / 86400
         out["picture_mC"] = round(uc / 1000, 2)
         out["parts"]["pictures_uA"] = round(pic_ua, 2)
@@ -113,6 +107,39 @@ def estimate(power, energy, interval_s, pictures, paired_at, refresh_mode, capac
     out["capacity_mah"] = capacity_mah
     out["months"] = round(capacity_mah * 1000 / out["avg_uA"] / 24 / 30.44, 1) if capacity_mah and out["avg_uA"] else None
     return out
+
+
+def picture_uC(energy, kb, refresh_mode):
+    """(µC one picture costs: receiving kb KB and the refresh, whether the refresh's cost is known)."""
+    uc = energy["image_uC"] + energy["per_kb_uC"] * kb
+    ref = energy["refresh_mC"].get(str(refresh_mode if refresh_mode is not None else 0))
+    if ref is None and len(energy["refresh_mC"]) == 1:  # one mode known: that one
+        ref = next(iter(energy["refresh_mC"].values()))
+    if ref is not None:
+        uc += ref * 1000
+    return uc, ref is not None
+
+
+PLAN_PER_DAY = 12  # the battery calculator: how long the cells last with this many pictures a day
+
+
+def plan(power, energy, intervals, pictures, refresh_mode, capacity_mah, per_day=PLAN_PER_DAY, now=None):
+    """The battery calculator: for each check-in interval, how long the cells last with per_day pictures a day
+    (their size: the average of the recent ones). {per_day, picture_mC, refresh_known, capacity_mah, rows:
+    [{interval, avg_uA, months}]} or None without the tag's power figures (TLV 12)."""
+    if not power or not intervals:
+        return None
+    now = now or time.time()
+    recent = [p for p in pictures or [] if now - p[0] < PICTURE_DAYS * 86400]
+    kb = sum(p[1] for p in recent) / len(recent) / 1024 if recent else 0
+    uc, known = picture_uC(energy, kb, refresh_mode) if energy else (0, False)
+    rows = []
+    for iv in intervals:
+        ua = baseline(power, iv)["avg_uA"] + per_day * uc / 86400
+        rows.append({"interval": iv, "avg_uA": round(ua, 2),
+                     "months": round(capacity_mah * 1000 / ua / 24 / 30.44, 1) if capacity_mah and ua else None})
+    return {"per_day": per_day, "picture_mC": round(uc / 1000, 2) if energy else None, "refresh_known": known,
+            "pictures_counted": bool(energy), "capacity_mah": capacity_mah, "rows": rows}
 
 
 def pause_byte(ms):

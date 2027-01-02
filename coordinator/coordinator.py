@@ -42,6 +42,7 @@ DEFAULT_FW_SOURCES = ["https://github.com/OpenEPaperLink/OEPL2_AP_Firmware",
                       "https://github.com/OpenEPaperLink/Tag_FW_nRF52811"]
 DEFAULT_INTERVAL = 30
 MAX_INTERVAL = 1800  # the tags cap at 30 minutes too
+INTERVAL_CHOICES = (10, 30, 60, 120, 300, 600, 900, 1800)  # the check-in choices in the UI (and the battery calculator)
 QUIET_DEFAULT = {"enabled": True, "from": "23:00", "to": "07:00", "interval": 1800}
 ACCEPT_TIMEOUT = 600
 REDRAW_ICONS = {"no-signal": 1, "battery": 2}  # CMD_REDRAW (tag fw 0017): icons drawn over the stored image
@@ -121,6 +122,7 @@ class Coordinator:
         self.state.setdefault("fw_domains", [])   # domains of tags' own firmware URLs (TLV 09) the user allowed
         self.state.setdefault("fw_auto_check", True)  # check the sources once a day (nothing installs by itself)
         self.state.setdefault("fw_blobs", {})  # sha256 -> image id: one id for identical firmware (shared cache)
+        self.state.setdefault("oepl1_compat", True)  # OEPL1 compatibility (Settings): off hides every OEPL1 option
         self._save()
         self._stop = False
         self._load_aps()
@@ -1293,6 +1295,8 @@ class Coordinator:
             "battery_type": self._battery_type_view(t),
             "energy": led.estimate(i.get("power"), i.get("energy"), eff, t.get("pictures"), t.get("paired_at"),
                                    (t.get("refresh_last") or {}).get("mode"), self._battery_capacity(t)),
+            "energy_plan": led.plan(i.get("power"), i.get("energy"), INTERVAL_CHOICES, t.get("pictures"),
+                                    (t.get("refresh_last") or {}).get("mode"), self._battery_capacity(t)),
             "fw_update": self.tag_fw_update(t), "fw_update_repo": self.tag_fw_update(t, True), "ota_url": i.get("ota_url"),
             "last_reset_reason": t.get("last_reset_reason"), "last_boot": t.get("last_boot"),
             "rf_wake": {"supported": bool(caps and caps & proto.CAP_RF_WAKE),
@@ -1328,6 +1332,7 @@ class Coordinator:
                 "tx_power": int(cfg.get("tx_power", aplink.TX_POWER_DEFAULT)), "tx_power_applied": link.tx_applied,
                 "tx_power_runtime": (link.fw or 0) >= aplink.AP_FW_TXPOWER,
                 "scan_capable": (link.fw or 0) >= aplink.AP_FW_SCAN,
+                "channel_auto": not (self.state.get("ap_channel_fixed") or {}).get(mac),
                 "fw_num": link.fw, "max_tags": link.max_tags, "chunk_cache_kb": link.chunks,
                 # the AP's statistics (about once a minute) are newer than its AP_READY at session start
                 "free_heap": ((self.ap_stats.get(mac) or {}).get("last") or {}).get("free_heap") or link.free_heap,
@@ -1385,9 +1390,28 @@ class Coordinator:
             aps = [self.ap_view(m, l) for m, l in self.links.items()]
             return {"coordinator": self.state["net_id"], "channel": self.state["channel"], "tags": tags, "aps": aps,
                     "oepl1": self.oepl1.view(), "oepl1_enabled": self.oepl1.enabled,
+                    "oepl1_compat": self.oepl1_compat,
                     "quiet": dict(self.state.get("quiet") or QUIET_DEFAULT, active=self.quiet_active()),
                     "pairing": self.pairing.view(), "summary": self.summary(tags, aps, now),
                     "events": list(self.events)[-events:] if events else [], "now": now}
+
+    # ---- OEPL1 compatibility (Settings): off = no OEPL1 tag answers, no OEPL1 AP search, no OEPL1 options in the UI
+    @property
+    def oepl1_compat(self):
+        return bool(self.state.get("oepl1_compat", True))
+
+    def set_oepl1_compat(self, on):
+        on = bool(on)
+        with self.lock:
+            if on == self.oepl1_compat:
+                return on
+            self.state["oepl1_compat"] = on
+            self._save()
+            if not on and self.oepl1.enabled:
+                self.oepl1.set_enabled(False)  # the APs go back to only listening to OEPL1 tags
+        self.event(None, "OEPL1 compatibility %s" % ("on" if on else "off: OEPL1 tags and access points are not offered "
+                                                     "anything, and OEPL1 access points are not looked for"), kind="oepl1")
+        return on
 
     # ---- pairing
     def _wrong_code(self, t, why):
@@ -1830,6 +1854,54 @@ class Coordinator:
         self.event(None, "firmware library emptied: %d files removed%s" % (
             removed, ", %d kept for OEPL1 migrations in flight" % kept if kept else ""), kind="system")
         return removed, kept
+
+    def cleanup_firmware(self, which):
+        """Remove the older versions from a firmware library ("tag" or "ap"): per board the newest is kept (for tags
+        also the newest from the release sources, which is what is offered outside expert mode), and so are local
+        builds. Files that don't parse go too. Queued and running updates have their own copy. Returns the removed
+        file names."""
+        removed = []
+        if which == "tag":
+            best = {}
+            files = self.tagfw.list()
+            for e in files:
+                if e.get("error"):
+                    continue
+                for key in ((e["build"], e["chip"], "any"), (e["build"], e["chip"], "repo")):
+                    if key[2] == "repo" and e.get("source", "upload") in ("upload", None):
+                        continue
+                    if key not in best or e["version"] > best[key]["version"]:
+                        best[key] = e
+            keep = {e["id"] for e in best.values()}
+            for e in files:
+                if e["id"] not in keep:
+                    try:
+                        self.tagfw.remove(e["id"])
+                        removed.append(e["name"])
+                    except (KeyError, OSError):
+                        pass
+        elif which == "ap":
+            files = [e for e in self.fwlib.list() if e["source"] in ("download", "upload")]
+            best = {}
+            for e in files:
+                key = (e["kind"], e["chip"], e["link"], e["size"] > e["app_size"])  # (a full image and an app apart)
+                if key not in best or int(e["version"], 16) > int(best[key]["version"], 16):
+                    best[key] = e
+            keep = {e["path"] for e in best.values()}
+            for e in files:
+                if e["path"] not in keep:
+                    try:
+                        os.remove(e["path"])
+                        removed.append(e["file"])
+                    except OSError:
+                        pass
+            self._aplib_cache = (None, [])
+        else:
+            raise ValueError("which: tag or ap")
+        if removed:
+            self.event(None, "%s firmware library cleaned up: %d older file%s removed" % (
+                "tag" if which == "tag" else "AP", len(removed), "" if len(removed) == 1 else "s"), kind="system")
+        return removed
 
     def tag_image_path(self, build):
         """The OEPL2 image for a build: the newest in the library, else a local build (oepl1.build_path), or None."""
@@ -2412,13 +2484,20 @@ class Coordinator:
                          "or set it up on USB first and add it here with its link key")
 
     def set_ap(self, mac, alias=None, rf_enabled=None, target=None, tx_power=None, channel=None, by_hand=True,
-               paused=None):
+               paused=None, share=False):
+        """channel: one of proto.CHANNELS, set by hand (it stays), or "auto" (the coordinator chooses again after its
+        next channel measurement). share: allow a channel another AP uses (more APs than channels)."""
         with self.lock:
             aps = self._read_aps()
             if mac not in aps:
                 raise KeyError(mac)
             cfg = aps[mac]
             ch_changed = False
+            if channel == "auto":
+                (self.state.setdefault("ap_channel_fixed", {})).pop(mac, None)
+                self._save()
+                self.event(None, "AP %s: channel chosen automatically again" % self.ap_name(mac), kind="ap")
+                channel = None
             if channel is not None:
                 try:
                     channel = int(channel)
@@ -2427,8 +2506,8 @@ class Coordinator:
                 if channel not in proto.CHANNELS:
                     raise ValueError("channel must be one of %s" % ", ".join(map(str, proto.CHANNELS)))
                 other = [self.ap_name(m) for m, c in self.state["ap_channels"].items() if c == channel and m != mac]
-                if other:
-                    raise ValueError("channel %d is used by AP %s: every AP needs its own" % (channel, other[0]))
+                if other and not share:
+                    raise ValueError("channel %d is used by AP %s: every AP needs its own (or share it)" % (channel, other[0]))
                 ch_changed = self.state["ap_channels"].get(mac) != channel
                 self.state["ap_channels"][mac] = channel
                 # a channel set by hand stays: no automatic choice for this AP afterwards

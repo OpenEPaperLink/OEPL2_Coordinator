@@ -50,12 +50,25 @@ class Ctx:
 
 def identify(auth, req):
     """-> (user, via) from a bearer API key or the session cookie; (None, None) if neither is valid."""
+    return identify_rights(auth, req)[:2]
+
+
+def identify_rights(auth, req):
+    """-> (user, via, rights): rights None is full access (a session, or a key without rights)."""
     h = req.headers.get("Authorization", "")
     if h[:7].lower() == "bearer ":
-        u = auth.key_user(h[7:].strip())
-        return (u, "bearer") if u else (None, None)
+        k = auth.key_info(h[7:].strip())
+        return (k[0], "bearer", k[1]) if k else (None, None, None)
     u = auth.session_user(req.cookies.get(authmod.COOKIE))
-    return (u, "cookie") if u else (None, None)
+    return (u, "cookie", None) if u else (None, None, None)
+
+
+def cut_snapshot(s, rights):
+    """A snapshot with only what a key with these rights may see (None: all of it)."""
+    if rights is None:
+        return s
+    return {k: v for k, v in s.items()
+            if k in ("coordinator", "channel", "now") or authmod.SNAPSHOT_RIGHTS.get(k) in rights}
 
 
 def make_middlewares(ctx):
@@ -84,12 +97,16 @@ def make_middlewares(ctx):
             if not authmod.csrf_ok(req.method, req.headers, "cookie"):
                 return err("missing %s header (CSRF protection)" % authmod.CSRF_HEADER, 403)
             return await handler(req)
-        user, via = identify(ctx.auth, req)
+        user, via, rights = identify_rights(ctx.auth, req)
         if not user:
             return err("not logged in", 401)
         if not authmod.csrf_ok(req.method, req.headers, via):
             return err("missing %s header or wrong Origin (CSRF protection)" % authmod.CSRF_HEADER, 403)
-        req["user"], req["via"] = user, via
+        if not authmod.allowed(rights, req.method, req.path):
+            need = authmod.right_for(req.method, req.path)
+            return err("this API key may not do that (it needs %s)" % (
+                "the right %s" % need if need else "full access"), 403)
+        req["user"], req["via"], req["rights"] = user, via, rights
         return await handler(req)
 
     return [security, authenticate]

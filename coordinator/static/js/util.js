@@ -37,8 +37,24 @@ export function agoSpan(t) {
   return `<span class="ago" data-t="${t || 0}"></span>`;
 }
 
+// A time to come (a tag's next check-in), kept fresh the same way: "in 24 s", "in 3 min", then "any moment now"
+export function untilSpan(t) {
+  return `<span class="until" data-t="${t || 0}"></span>`;
+}
+function until(t, now) {
+  const s = Math.round(t - now);
+  if (s <= 0) return "any moment now";
+  if (s < 60) return "in " + s + " s";
+  if (s < 3600) return "in " + Math.round(s / 60) + " min";
+  return "in " + Math.round(s / 3600) + " h";
+}
+
 export function tickAgo(root = document) {
   const now = Date.now() / 1000;
+  for (const el of root.querySelectorAll(".until")) {
+    const s = until(+el.dataset.t, now);
+    if (el.textContent !== s) el.textContent = s;
+  }
   for (const el of root.querySelectorAll(".ago")) {
     const t = +el.dataset.t;
     const s = ago(t, now);
@@ -263,6 +279,12 @@ const P = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   columns: '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M9 4v16M15 4v16"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v7M14 10v7"/>',
+  battery: '<rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2M6 10v4M10 10v4"/>',
+  screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V17h5v-1.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/>',
+  nfc: '<path d="M6 8.5a5 5 0 0 1 0 7M9.5 6a9 9 0 0 1 0 12M13 3.5a13 13 0 0 1 0 17"/>',
   pair: '<path d="M15 7h3a5 5 0 0 1 0 10h-3M9 17H6A5 5 0 0 1 6 7h3M8 12h8"/>',
 };
 export function icon(name) {

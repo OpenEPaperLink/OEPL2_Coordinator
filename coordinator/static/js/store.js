@@ -29,6 +29,7 @@ function applySnapshot(s) {
   S.events = s.events || [];
   S.oepl1 = s.oepl1 || [];
   S.oepl1Enabled = !!s.oepl1_enabled;
+  S.oepl1Compat = s.oepl1_compat !== false;
   S.summary = s.summary; S.pairing = s.pairing; S.quiet = s.quiet; S.coordinator = s.coordinator; S.now = s.now;
   S.loaded = true;
   changed("all");
@@ -53,6 +54,7 @@ export function connect() {
   es.addEventListener("tag_new", () => changed("tags"));
   es.addEventListener("oepl1", e => { S.oepl1 = JSON.parse(e.data); changed("oepl1"); });
   es.addEventListener("oepl1_enabled", e => { S.oepl1Enabled = JSON.parse(e.data); changed("oepl1"); });
+  es.addEventListener("oepl1_compat", e => { S.oepl1Compat = JSON.parse(e.data); changed("oepl1"); });
   es.addEventListener("activity", e => {
     const ev = JSON.parse(e.data);
     S.events.push(ev);

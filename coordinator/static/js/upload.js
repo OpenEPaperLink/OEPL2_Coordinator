@@ -20,12 +20,14 @@ export function openUpload(mac, file = null) {
   const accents = (t.colors || []).filter(c => !(c[0] === c[1] && c[1] === c[2])).length;
   const o = { ...DEFAULTS };
   let token = null, url = null, ctrl = null, seq = 0;
+  // the picture the tag shows now (or has queued): shown until a new one is chosen, with the drop box below it
+  const curId = (t.pending_image && t.pending_image.id) || t.image_id || null;
   const body = fromHTML(`<div class="up">
     <div class="stage" id="uStage">
-      <div class="drop" id="uDrop">Drop an image here, paste one (Ctrl+V), or <button class="linkish" id="uPick" type="button">choose a file</button>.</div>
-      <img id="uImg" alt="preview" hidden>
+      <img id="uImg" alt="preview" ${curId ? `src="/api/images/${curId}.png"` : "hidden"}>
+      <div class="drop ${curId ? "below" : ""}" id="uDrop">Drop an image here, paste one (Ctrl+V), or <button class="linkish" id="uPick" type="button">choose a file</button>.</div>
       <span class="busy" id="uBusy" hidden>rendering…</span>
-      <span class="cap" id="uCap"></span>
+      <span class="cap" id="uCap">${curId ? (t.pending_image ? "queued now" : "on screen now") : ""}</span>
       <input type="file" id="uFile" accept="image/*" hidden>
     </div>
     <div class="ctl">

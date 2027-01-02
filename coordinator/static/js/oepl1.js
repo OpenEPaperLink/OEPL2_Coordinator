@@ -107,14 +107,17 @@ function askMigrate(r) {
 }
 
 export function render() {
+  const off = S.oepl1Compat === false;  // OEPL1 compatibility off (Settings): nothing OEPL1 here
+  const b0 = $("#oepl1box");
+  if (b0) b0.hidden = off;
   const sw = $("#oepl1Switch");
   if (sw) sw.checked = !!S.oepl1Enabled;
   const box = $("#oepl1box");
   if (box) box.classList.toggle("open", !!S.oepl1Enabled);
   const p = $("#oepl1Panel");
   if (!p) return;
-  const list = S.oepl1Enabled ? S.oepl1 || [] : [];
-  p.hidden = !S.oepl1Enabled;
+  const list = S.oepl1Enabled && !off ? S.oepl1 || [] : [];
+  p.hidden = !S.oepl1Enabled || off;
   setHTML($("#oepl1List"), list.length ? `<table class="list"><thead><tr><th>MAC</th><th>Board</th><th>Firmware</th><th>Battery</th><th>Heard by</th><th>Last seen</th><th>OEPL2</th><th></th></tr></thead>
     <tbody>${list.map(rowHTML).join("")}</tbody></table>` : `<div class="empty small">No OEPL1 tags heard yet. Tags that lost their OEPL1 access point find this one at their next scan (it can take up to 10 minutes).</div>`);
 }

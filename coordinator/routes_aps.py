@@ -3,6 +3,8 @@
 """Access points: list, USB candidates, add (USB provisioning or manual path), rename / move / RF switch, remove,
 firmware (library, sources, update over the link, USB flashing), pacing override for benchmarks
 (docs/api.md "Access points")."""
+import time
+
 from aiohttp import web
 
 import aplink
@@ -100,8 +102,11 @@ def setup(app, ctx):
         """The OEPL2 S3 firmware for an OEPL1 AP being moved: outside /api (the AP has no login), found only by its
         one-time token, and only from the AP's own address."""
         d = c.migrator.download(req.match_info["token"])
+        if d and req.remote != d["ip"]:
+            d["wrong_from"] = req.remote  # (the move says so: a NAT or proxy between the AP and this computer)
         if not d or req.remote != d["ip"]:
             raise web.HTTPNotFound()
+        d.setdefault("asked", time.time())
         blob = d["blob"]
         resp = web.StreamResponse(headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(blob))})
         await resp.prepare(req)
@@ -145,6 +150,11 @@ def setup(app, ctx):
             return ok(file=c.fwlib.add_upload(name, blob))
         except ValueError as e:
             return err(str(e))
+
+    @r.post("/api/aps/firmware/cleanup")
+    async def ap_fw_cleanup(req):
+        """Keep the newest per chip, link and kind (app and full image apart); remove older downloads and uploads."""
+        return ok(removed=await blocking(c.cleanup_firmware, "ap"))
 
     @r.delete("/api/aps/firmware/{fid}")
     async def fw_delete(req):
@@ -192,7 +202,7 @@ def setup(app, ctx):
         try:
             c.set_ap(req.match_info["mac"], alias=b.get("alias"), rf_enabled=b.get("rf_enabled"),
                      target=b.get("target"), tx_power=b.get("tx_power"), channel=b.get("channel"),
-                     paused=b.get("paused"))
+                     paused=b.get("paused"), share=bool(b.get("share")))
         except KeyError:
             return err("no such AP", 404)
         except ValueError as e:

@@ -6,7 +6,7 @@
 import { api, del, get, post } from "./api.js";
 import { confirmDialog, modal } from "./dialogs.js";
 import { S } from "./store.js";
-import { $, esc, fromHTML, toast, when } from "./util.js";
+import { $, esc, fromHTML, icon, toast, when } from "./util.js";
 
 const kb = n => (n / 1024).toFixed(0) + " KB";
 const fileLine = f => `${esc(f.chip.toUpperCase())} · ${esc(f.link)} · <b>${esc(f.version)}</b> <span class="muted">${esc(f.source)} · ${esc(f.file)} · ${kb(f.size)}${f.mtime ? " · " + esc(when(f.mtime)) : ""}</span>`;
@@ -53,7 +53,8 @@ export async function apFirmwareDialog(mac) {
 export async function libraryDialog() {
   const body = fromHTML(`<div class="stack">
     <div class="row"><button class="btn" id="lFetch">Check release sources now</button><button class="btn" id="lUp">Upload a .bin…</button>
-      <input type="file" id="lFile" accept=".bin" hidden><span class="spacer"></span><span class="small muted" id="lInfo"></span></div>
+      <input type="file" id="lFile" accept=".bin" hidden><button class="btn" id="lClean" title="Keep the newest of each (per chip and board, update and full images apart); delete the older downloads and uploads. Local builds stay.">${icon("trash")}Clean up</button>
+      <span class="spacer"></span><span class="small muted" id="lInfo"></span></div>
     <div id="lList" class="small">Loading…</div></div>`);
   const d = modal({ title: "AP firmware library", body, wide: true });
   const render = async () => {
@@ -77,6 +78,13 @@ export async function libraryDialog() {
     render();
   });
   $("#lUp", d).addEventListener("click", () => $("#lFile", d).click());
+  $("#lClean", d).addEventListener("click", async () => {
+    try {
+      const r = await post("/api/aps/firmware/cleanup");
+      toast(r.removed.length ? `Removed ${r.removed.length} older file${r.removed.length === 1 ? "" : "s"}.` : "Nothing to clean up: only the newest of each is here.");
+    } catch (err) { toast(err.message, "error"); }
+    render();
+  });
   $("#lFile", d).addEventListener("change", async e => {
     const f = e.target.files[0];
     e.target.value = "";

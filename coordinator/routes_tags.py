@@ -364,6 +364,11 @@ def setup(app, ctx):
         removed, kept = await blocking(c.remove_all_firmware)
         return ok(removed=removed, kept=kept)
 
+    @r.post("/api/firmware/tag/cleanup")
+    async def tag_fw_cleanup(req):
+        """Keep the newest per build (and the newest from the release sources); remove the rest."""
+        return ok(removed=await blocking(c.cleanup_firmware, "tag"))
+
     @r.delete("/api/firmware/tag/{fid}")
     async def tag_fw_delete(req):
         try:

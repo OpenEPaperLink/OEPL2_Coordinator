@@ -7,60 +7,47 @@ import { confirmDialog, formDialog, modal } from "./dialogs.js";
 import { S } from "./store.js";
 import { $, agoSpan, badge, esc, fromHTML, icon, isExpert, keyed, setHTML, toast } from "./util.js";
 import { bindSummary, summaryHTML } from "./summary.js";
-import { apFirmwareDialog, flashPanel, libraryDialog, otaHTML } from "./apfw.js";
-import { openChannels } from "./chanscan.js";
+import { flashPanel, libraryDialog, otaHTML } from "./apfw.js";
+import { apAct, apStatus, bridgeHTML } from "./apdetail.js";
+import { columns } from "./columns.js";
 
-const TX_STEPS = [20, 15, 10, 5, 0, -5, -10, -15, -20, -24];
-function txHTML(a) {
-  const v = a.tx_power ?? 10, steps = TX_STEPS.includes(v) ? TX_STEPS : [...TX_STEPS, v].sort((x, y) => y - x);
-  const applied = a.tx_power_applied != null && a.tx_power_applied !== v ? ` <span class="muted small" title="What the radio applied">(${a.tx_power_applied})</span>` : "";
-  return `<select class="input small" data-act="txp" title="The AP's transmit power. Lower it to make tags prefer another AP, or to test range. The radio rounds to what it supports.${a.tx_power_runtime ? "" : " This AP firmware applies it with a new session (a short reconnect)."}">
-    ${steps.map(s => `<option value="${s}" ${s === v ? "selected" : ""}>${s > 0 ? "+" : ""}${s} dBm${s === 10 ? " (default)" : ""}</option>`).join("")}</select>${applied}`;
-}
-
+// ---- the AP cards (compact: a click opens the AP's drawer with everything) and the list view
 function apHTML(a) {
-  const ex = isExpert();  // TX power, radio switch and link pause are expert controls (shown anyway while they are off/paused, to undo)
-  const status = a.paused ? badge("rfoff", "link paused") : !a.up ? badge("offline", "offline") : a.rf_enabled ? badge("online", "online") : badge("rfoff", "RF off");
-  return `<div class="apcard" data-mac="${esc(a.mac)}">
-    <div class="ttl"><b title="${esc(a.name)}">${esc(a.name)}</b>${a.on_trial ? badge("trial", "on trial") : ""}${status}</div>
-    <div class="mono muted">${esc(a.mac)} · ${esc(a.chip || "?")} · fw ${esc(a.fw || "?")}</div>
+  const upd = a.fw_update_repo && a.ota_capable && !isExpert();
+  return `<div class="apcard click" data-mac="${esc(a.mac)}" data-act="detail" title="Details and settings">
+    <div class="ttl"><b title="${esc(a.name)}">${esc(a.name)}</b>${a.on_trial ? badge("trial", "on trial") : ""}${apStatus(a)}</div>
+    <div class="mono muted">${esc(a.chip || "?")} · fw ${esc(a.fw || "?")}${upd ? ` <span class="badge queued">${esc(a.fw_update_repo.version)} available</span>` : ""}</div>
     <div class="path"><span class="kind">${a.link === "tcp" ? "TCP" : "serial"}</span><span title="${esc(a.target)}">${esc(a.path)}</span></div>
-    ${bridgeHTML(a)}
     <div class="facts">
-      <div><span>Channel</span>${a.channel ?? "–"}</div>
-      <div><span>Clients</span><button class="linkish" data-act="clients" title="Show its tags">${a.clients} tag${a.clients === 1 ? "" : "s"}</button></div>
+      <div><span>Channel</span>${a.channel ?? "–"}${a.channel_auto ? "" : ` <span class="muted small" title="set by hand">●</span>`}</div>
+      <div><span>Tags</span>${a.clients}</div>
       <div><span>Link RTT</span>${a.up && a.rtt_ms != null ? a.rtt_ms + " ms" : "–"}</div>
-      <div><span>Tag keys</span>${a.max_tags ? `${a.keys} / ${a.max_tags}` : a.keys}</div>
-      <div><span>Image cache</span>${a.chunk_cache_kb ? a.chunk_cache_kb + " KB" : "–"}</div>
-      <div><span>Free memory</span>${a.free_heap ? Math.round(a.free_heap / 1024) + " KB" : "–"}</div>
-      <div><span>TX power</span>${ex ? txHTML(a) : (a.tx_power ?? 10) + " dBm"}</div>
     </div>
     ${otaHTML(a)}
-    ${!a.up && a.error && !a.paused ? `<div class="err">${esc(a.error)}</div>` : ""}
-    <div class="row">
-      ${ex || !a.rf_enabled ? `<label class="switch" title="Switch the AP's radio off: it stops answering tags at once, and they move to another AP.">
-        <input type="checkbox" data-act="rf" ${a.rf_enabled ? "checked" : ""}><span class="track"></span><span class="small">Radio</span></label>
-      <span class="spacer"></span>` : ""}
-      ${ex ? `<button class="btn small" data-act="firmware" ${a.up ? "" : "disabled"} title="Any firmware from the library, uploads too (expert)">Firmware…</button>`
-        : a.fw_update_repo && a.ota_capable ? `<button class="btn small primary" data-act="ap_update" data-file="${esc(a.fw_update_repo.id)}" ${a.up ? "" : "disabled"} title="${esc(a.fw_update_repo.file)}, from the release sources">Update to ${esc(a.fw_update_repo.version)}</button>` : ""}
-      <button class="btn small" data-act="channels" ${a.up && a.scan_capable ? "" : `disabled title="${a.up ? "needs AP firmware 030D or later" : "the AP is offline"}"`}>Channels…</button>
-      <button class="btn small" data-act="rename">Rename</button>
-      <button class="btn small" data-act="move">Change path</button>
-      ${ex || a.paused ? `<button class="btn small" data-act="pause" title="Close the link to this AP and stop connecting to it, e.g. while another program uses its port (a bootloader recovery). It keeps its key and settings.">${a.paused ? "Resume link" : "Pause link"}</button>` : ""}
-      <button class="btn small danger" data-act="remove">Remove</button>
-    </div></div>`;
+    ${a.bridge_job && !["done"].includes(a.bridge_job.state) ? bridgeHTML(a) : ""}
+    ${!a.up && a.error && !a.paused ? `<div class="err">${esc(a.error)}</div>` : ""}</div>`;
 }
 
-// an S3+C6 AP's own side (OEPL2 S3 firmware, side channel): its WiFi and whether its screen gets the AP's state
-function bridgeHTML(a) {
-  const b = a.bridge;
-  if (!b) return "";
-  const wifi = b.wifi ? esc(b.wifi) + (b.rssi ? ` (${b.rssi} dBm)` : "") : "–";
-  const j = a.bridge_job, ver = (b.marker || "").split("/")[3];
-  const job = j && j.state !== "done" ? `<div class="${j.state === "failed" ? "err" : "small muted"}">S3 firmware ${esc(j.firmware)}: ${esc(j.error || j.step)}${j.percent && j.state !== "failed" ? " " + j.percent + "%" : ""}</div>` : "";
-  const upd = a.bridge_update && !(j && !["done", "failed"].includes(j.state)) ? ` <button class="btn small" data-act="bridge_update" title="${esc(a.bridge_update.file)}">Update S3 to ${esc(a.bridge_update.version)}</button>` : "";
-  return `<div class="path"><span class="kind">S3</span><span title="${esc(b.marker || "")}">WiFi ${wifi}${b.ip ? " · " + esc(b.ip) : ""}${ver ? " · S3 " + esc(ver) : ""}${b.connected ? "" : " · screen not connected"}</span>${upd}</div>${job}`;
-}
+const AP_COLS = [
+  { id: "name", label: "Name", w: 130, td: a => esc(a.name), cls: "nm" },
+  { id: "status", label: "Status", w: 100, td: a => apStatus(a) },
+  { id: "mac", label: "MAC", w: 150, td: a => esc(a.mac), cls: "mono", off: true },
+  { id: "chip", label: "Chip", w: 100, td: a => esc(a.chip || "?") },
+  { id: "fw", label: "Firmware", w: 110, td: a => `<span class="mono">${esc(a.fw || "?")}</span>${a.fw_update_repo ? ` <span class="badge queued">${esc(a.fw_update_repo.version)}</span>` : ""}` },
+  { id: "channel", label: "Ch", w: 50, td: a => `${a.channel ?? "–"}${a.channel_auto ? "" : ` <span class="muted small" title="set by hand">●</span>`}` },
+  { id: "clients", label: "Tags", w: 56, td: a => a.clients },
+  { id: "keys", label: "Tag keys", w: 90, td: a => a.max_tags ? `${a.keys} / ${a.max_tags}` : a.keys, off: true },
+  { id: "link", label: "Link", w: 60, td: a => a.link === "tcp" ? "TCP" : "serial" },
+  { id: "path", label: "Path", w: 240, td: a => `<span class="mono small" title="${esc(a.target)}">${esc(a.path)}</span>` },
+  { id: "rtt", label: "RTT", w: 60, td: a => a.up && a.rtt_ms != null ? a.rtt_ms + " ms" : "–" },
+  { id: "tx", label: "TX power", w: 80, td: a => (a.tx_power ?? 10) + " dBm", off: true },
+  { id: "cache", label: "Image cache", w: 90, td: a => a.chunk_cache_kb ? a.chunk_cache_kb + " KB" : "–", off: true },
+  { id: "heap", label: "Free memory", w: 90, td: a => a.free_heap ? Math.round(a.free_heap / 1024) + " KB" : "–", off: true },
+  { id: "s3", label: "S3 (WiFi)", w: 160, td: a => a.bridge ? `${esc(a.bridge.wifi || "–")}${a.bridge.rssi ? ` <span class="muted">${a.bridge.rssi} dBm</span>` : ""}` : "–", off: true },
+  { id: "error", label: "Problem", w: 200, td: a => !a.up && a.error && !a.paused ? `<span class="err small">${esc(a.error)}</span>` : "", off: true },
+];
+const acols = columns("apCols", AP_COLS);
+let apLayout = localStorage.getItem("apLayout") || "grid";
 
 function legacyHTML(r) {
   return `<tr><td data-l="MAC" class="mono">${esc(r.mac)}</td><td data-l="Board">${esc(r.hw_name || "?")}</td>
@@ -74,9 +61,11 @@ export function mount(el, ctx) {
   el.innerHTML = `<div class="summary" id="sum"></div>
     <div class="toolbar"><button class="btn primary" id="addAp">${icon("plus")}Add access point</button>
       ${isExpert() ? `<button class="btn" id="fwLib">Firmware library</button>` : ""}
+      <div class="seg" id="apLayoutSeg"><button data-l="grid">${icon("grid")}Cards</button><button data-l="list">${icon("list")}List</button></div>
+      <button class="btn small" id="apColBtn" title="Choose the list's columns">${icon("columns")}Columns</button>
       <span class="small muted">Each AP gets its own channel. Tags pick the AP with the best signal both ways.</span></div>
-    <div class="apgrid" id="apgrid"></div>
-    <div class="panel" id="oepl1Panel" hidden><header><h3>OEPL1 access points on your network</h3><span class="small muted" id="oepl1When"></span><span class="spacer"></span>
+    <div id="apMain"></div>
+    <div class="panel" id="oepl1ApPanel"><header><h3>OEPL1 access points on your network</h3><span class="small muted" id="oepl1When"></span><span class="spacer"></span>
       <button class="btn small" id="oepl1All" hidden>Move all to OEPL2…</button><button class="btn small" id="oepl1Scan">Look again</button></header>
       <div class="body flush" id="oepl1Found"></div></div>
     <div class="panel" id="legacyPanel"><header><h3>Legacy OEPL1 tags heard</h3><span class="small muted">read-only: the APs listen to OEPL1 tags but never answer them</span></header>
@@ -85,75 +74,21 @@ export function mount(el, ctx) {
   $("#addAp", el).addEventListener("click", addDialog);
   bindOepl1(el);
   $("#fwLib", el)?.addEventListener("click", libraryDialog);
-  const grid = $("#apgrid", el);
-  grid.addEventListener("click", e => onAct(e, ctx));
-  grid.addEventListener("change", e => onAct(e, ctx));
-}
-
-async function onAct(e, ctx) {
-  const a = e.target.closest("[data-act]");
-  if (!a) return;
-  const card = a.closest("[data-mac]");
-  const mac = card.dataset.mac, ap = S.aps.get(mac);
-  const act = a.dataset.act;
-  if (e.type === "click" && (act === "rf" || act === "txp")) return;
-  if (e.type === "change" && act !== "rf" && act !== "txp") return;
-  try {
-    if (act === "clients") ctx.go("tags", { ap: mac, view: "list" });
-    else if (act === "firmware") apFirmwareDialog(mac);
-    else if (act === "ap_update") {
-      const a = S.aps.get(mac), u = a && a.fw_update_repo;
-      if (!u || !await confirmDialog("Update " + a.name + " to " + u.version + "?", "The AP restarts into the new firmware and keeps it once the coordinator reaches it again; its tags miss a check-in at most.", "Update")) return;
-      try { await post(`/api/aps/${mac}/update`, { file: u.id }); toast(a.name + ": firmware update started."); } catch (e) { toast(e.message, "error"); }
-    }
-    else if (act === "bridge_update") {
-      const a = S.aps.get(mac), u = a && a.bridge_update;
-      if (!u || !await confirmDialog("Update the S3 firmware of " + a.name + " to " + u.version + "?", "The AP's ESP32-S3 (WiFi, the link to its radio, its screen) restarts into the new firmware; its radio keeps running, the link is back within a minute.", "Update")) return;
-      try { await post(`/api/aps/${mac}/bridge-update`, {}); toast(a.name + ": S3 firmware update started."); } catch (e) { toast(e.message, "error"); }
-    }
-    else if (act === "channels") openChannels(mac);
-    else if (act === "txp") {
-      await patch("/api/aps/" + mac, { tx_power: +a.value });
-      toast(ap.name + ": TX power " + a.value + " dBm");
-    } else if (act === "rf") {
-      const on = a.checked;
-      if (!on && !(await confirmDialog("Switch off the radio of " + ap.name + "?", "The AP stops answering tags at once. Its tags move to another AP (if there is one in range) after a few missed check-ins.", "Switch off", true))) { a.checked = true; return; }
-      await patch("/api/aps/" + mac, { rf_enabled: on });
-      toast(ap.name + ": radio " + (on ? "on" : "off"));
-    } else if (act === "pause") {
-      const p = !ap.paused;
-      if (p && !(await confirmDialog("Pause the link to " + ap.name + "?", "The coordinator closes its connection to this AP and makes no connection attempts until you resume it, so another program can use the AP's port (for example a bootloader recovery). The AP's tags move to another AP after a few missed check-ins.", "Pause link", true))) return;
-      await patch("/api/aps/" + mac, { paused: p });
-      toast(ap.name + ": link " + (p ? "paused" : "resumed"));
-    } else if (act === "rename") {
-      const v = await formDialog("Rename " + ap.name, [{ name: "alias", label: "Name", value: ap.alias || ap.name }]);
-      if (v) { await patch("/api/aps/" + mac, { alias: v.alias }); toast("Renamed."); }
-    } else if (act === "move") {
-      const v = await formDialog("Connection path of " + ap.name, [{ name: "target", label: "Serial device or socket://host:port", value: ap.path, mono: true,
-        hint: "E.g. /dev/serial/by-id/… or usb:<serial number> for USB (COM3 on Windows), or socket://192.168.1.20:4732 for a TCP-to-UART bridge. The AP keeps its link key." }], "Reconnect");
-      if (v) { await patch("/api/aps/" + mac, { target: v.target }); toast("Reconnecting on the new path."); }
-    } else if (act === "remove") {
-      // Release (AP fw 0312, spec/12): the AP erases its link key, so another coordinator can claim it
-      const canRelease = ap.up && parseInt(ap.fw || "0", 16) >= 0x0312;
-      const choice = await new Promise(resolve => {
-        let res = null;
-        modal({
-          title: "Remove " + ap.name + "?",
-          body: `<p style="margin:0 0 10px">The coordinator stops using it; its tags look for another AP.</p>
-            <label class="check"><input type="checkbox" id="rmRelease" ${canRelease ? "" : "disabled"}> Release it, so another coordinator can claim it</label>
-            <p class="small muted" style="margin:6px 0 0">${canRelease
-              ? "The AP erases its link key and restarts. Another coordinator can then claim it within 10 minutes: <i>Add access point, By path</i>, without a link key. Without releasing, the AP keeps its key and only this coordinator can use it."
-              : ap.up ? "Releasing needs AP firmware 0312 or later." : "Releasing needs the AP to be connected."}</p>`,
-          onClose: () => resolve(res),
-          buttons: [{ text: "Cancel" }, { text: "Remove", cls: "danger solid", onClick: d => { res = { release: d.querySelector("#rmRelease").checked }; d.close(); } }],
-        });
-      });
-      if (choice) {
-        await del("/api/aps/" + mac + (choice.release ? "?release=1" : ""));
-        toast(choice.release ? "Released and removed: claim it on the other coordinator within 10 minutes." : "Removed.");
-      }
-    }
-  } catch (err) { toast(err.message, "error"); }
+  const main = $("#apMain", el);
+  main.addEventListener("click", e => {
+    const a = e.target.closest("[data-act]"), row = e.target.closest("[data-mac]");
+    if (a && row) apAct(a.dataset.act, row.dataset.mac, a);
+  });
+  acols.bindResize(main);
+  $("#apLayoutSeg", el).addEventListener("click", e => {
+    const b = e.target.closest("[data-l]");
+    if (!b) return;
+    apLayout = b.dataset.l;
+    localStorage.setItem("apLayout", apLayout);
+    main.innerHTML = ""; main._h = undefined;
+    update(ctx, "all");
+  });
+  $("#apColBtn", el).addEventListener("click", () => acols.pick(() => { main.innerHTML = ""; main._h = undefined; update(ctx, "all"); }, "access point list"));
 }
 
 // Claiming an AP over the network: the warning before the key exchange (OEPL2_Protocol spec/12 "Provisioning")
@@ -200,20 +135,25 @@ function oepl1RowHTML(a) {
 
 function showOepl1(f) {
   oepl1Found = f;
-  const panel = $("#oepl1Panel");
+  const panel = $("#oepl1ApPanel");
   if (!panel) return;
   const aps = (f && f.aps) || [];
-  panel.hidden = !aps.length && !(f && f.error);
-  $("#oepl1When").textContent = f.scanning ? "looking…" : f.error ? f.error : f.scanned_at ? "found " + new Date(f.scanned_at * 1000).toLocaleTimeString() : "";
+  const at = f.scanned_at ? new Date(f.scanned_at * 1000).toLocaleTimeString() : "";
+  $("#oepl1When").textContent = f.scanning ? "looking…" : f.error ? f.error : at ? "looked at " + at : "not looked yet";
   const movable = aps.filter(a => a.probe && a.probe.supported && (!a.job || a.job.state === "failed"));
   $("#oepl1All").hidden = movable.length < 2;
   if (aps.length) {
     let tb = $("#oepl1Found tbody");
     if (!tb) {
+      $("#oepl1Found")._h = undefined;  // (setHTML's memory of the "none found" text)
       $("#oepl1Found").innerHTML = `<table class="list"><thead><tr><th>AP</th><th>Board</th><th>OEPL1</th><th>Radio</th><th>Channel</th><th>Tags</th><th></th></tr></thead><tbody></tbody></table>`;
       tb = $("#oepl1Found tbody");
     }
     keyed(tb, aps, a => a.ip + JSON.stringify(a.job || {}) + (a.probe || {}).kind, oepl1RowHTML);
+  } else {
+    // (always shown, so Look again can be clicked: it looks every 30 minutes by itself)
+    setHTML($("#oepl1Found"), `<div class="small muted" style="padding:10px 14px">None found on this network. An OEPL1 AP with an ESP32-S3 and an ESP32-C6
+      (the yellow AP, Mini AP v4, C6 Nano AP) can move to OEPL2: it is listed here when the coordinator finds it, or add it <i>By IP</i> (one behind a router isn't found).</div>`);
   }
 }
 
@@ -245,15 +185,14 @@ async function startMoves(aps) {
 function bindOepl1(el) {
   const load = async () => { try { showOepl1(await get("/api/aps/oepl1-found")); } catch (_) { /* next time */ } };
   load();
-  const timer = setInterval(() => { if (!document.body.contains(el) || !$("#oepl1Panel", el)) clearInterval(timer); else load(); }, 10000);
+  const timer = setInterval(() => { if (!document.body.contains(el) || !$("#oepl1ApPanel", el)) clearInterval(timer); else load(); }, 10000);
   $("#oepl1Scan", el).addEventListener("click", async e => {
     e.target.disabled = true;
-    $("#oepl1Panel", el).hidden = false;
     $("#oepl1When", el).textContent = "looking…";
     try {
       const f = await post("/api/aps/oepl1-found/scan", {});
       showOepl1(f);
-      if (!f.aps.length) toast(f.error || "No OEPL1 access point answered on this network.", f.error ? "error" : "info");
+      if (f.error) toast(f.error, "error");
     } catch (err) { toast(err.message, "error"); }
     e.target.disabled = false;
   });
@@ -271,6 +210,8 @@ function bindOepl1(el) {
 
 // What answered at an IP address (POST /api/aps/ip-probe), and what can be done with it
 function ipResultHTML(p) {
+  if (p.kind === "oepl1" && S.oepl1Compat === false)
+    return `<p><b>OEPL1 access point</b>${p.alias ? " " + esc(p.alias) : ""} (${esc(p.env)}). Moving it to OEPL2 needs OEPL1 compatibility: switch it on in Settings.</p>`;
   if (p.kind === "oepl1") {
     const facts = `<div class="mono muted">${esc(p.env)} · OEPL1 ${esc(p.version)} · radio ${esc(p.radio || "?")} ${p.radio_mac ? esc(p.radio_mac) : ""}${p.channel ? " · channel " + p.channel : ""}</div>`;
     if (!p.supported) return `<p><b>OEPL1 access point</b>${p.alias ? " " + esc(p.alias) : ""}</p>${facts}<p class="err">${esc(p.reason)}</p>`;
@@ -287,10 +228,14 @@ function ipResultHTML(p) {
     const ready = c.state === "running";
     return `<p><b>OEPL2 access point</b> (S3 firmware ${esc(p.version || "?")}, board ${esc(p.board || "?")})</p>
       <div class="mono muted">${esc(p.device || "")} · WiFi ${esc(w.ssid || "?")} ${w.rssi ? w.rssi + " dBm" : ""} · radio ${esc(c.state || "?")}${c.version ? " OEPL2 AP " + esc(c.version) : ""}</div>
-      ${ready ? "" : `<p class="muted">Its radio isn't running OEPL2 yet (${esc(c.flash_msg || c.state || "?")}): try again in a minute.</p>`}
-      <div class="row end"><button class="btn primary" type="button" data-go ${ready ? "" : "disabled"}>Add it (${esc(p.target)})</button></div>`;
+      <p class="muted" data-radio>${ready ? "" : radioWait(c)}</p>
+      <div class="row end"><button class="btn primary" type="button" data-go>Add it (${esc(p.target)})</button></div>`;
   }
   return `<p class="err">Nothing answered as an OEPL1 or OEPL2 access point at ${esc(p.ip)}${p.error ? ": " + esc(p.error) : ""}.</p>`;
+}
+
+function radioWait(c) {
+  return `Its radio isn't running OEPL2 yet (${esc(c.flash_msg || c.state || "?")}). Click <b>Add it</b> when it is: each click asks the AP again.`;
 }
 
 // the move's progress, until it is done or stopped
@@ -366,6 +311,15 @@ function addDialog() {
         } else {
           go.disabled = true;
           try {
+            // ask the AP again: its radio may have finished starting (or writing OEPL2) since the last look
+            const again = (await post("/api/aps/ip-probe", { ip: p.ip })).probe;
+            const c = (again && again.c6) || {}, line = $("[data-radio]", out);
+            if (again.kind !== "bridge" || c.state !== "running") {
+              if (line) line.innerHTML = again.kind === "bridge" ? radioWait(c) : esc(again.error || "It doesn't answer as an OEPL2 access point right now.");
+              go.disabled = false;
+              return;
+            }
+            if (line) line.textContent = "";
             const a = (await post("/api/aps/probe", { target: p.target })).ap;
             const body = { target: p.target, name };
             if (a && a.claimable) { if (!await claimDialog(a)) { go.disabled = false; return; } body.claim = true; }
@@ -430,15 +384,31 @@ function addDialog() {
 }
 
 export function update(ctx) {
-  const grid = $("#apgrid");
-  if (!grid) return;
+  const main = $("#apMain");
+  if (!main) return;
   setHTML($("#sum"), summaryHTML());
+  for (const b of document.querySelectorAll("#apLayoutSeg [data-l]")) b.classList.toggle("on", b.dataset.l === apLayout);
+  $("#apColBtn").hidden = apLayout !== "list";
   const q = ctx.q;
   const aps = [...S.aps.values()].filter(a => !q || [a.name, a.mac, a.path, a.chip].some(v => v && v.toLowerCase().includes(q)));
-  keyed(grid, aps, a => a.mac, apHTML);
-  if (!aps.length) grid.innerHTML = `<div class="panel empty" style="grid-column:1/-1">${S.aps.size ? "No access points match." : "No access points yet: plug one in over USB and click <b>Add access point</b>."}</div>`;
-  const leg = S.oepl1 || [];
+  if (!aps.length) {
+    setHTML(main, `<div class="panel empty">${S.aps.size ? "No access points match." : "No access points yet: plug one in over USB and click <b>Add access point</b>."}</div>`);
+  } else if (apLayout === "list") {
+    let tb = main.querySelector("tbody");
+    if (!tb || main.dataset.cols !== acols.key()) {
+      main.innerHTML = acols.table(); main.dataset.cols = acols.key(); main._h = undefined;
+      tb = main.querySelector("tbody");
+    }
+    keyed(tb, aps, a => a.mac, a => acols.row(a, a.mac, 'data-act="detail"'));
+  } else {
+    let g = main.querySelector(".apgrid");
+    if (!g) { main.innerHTML = `<div class="apgrid"></div>`; main._h = undefined; g = main.querySelector(".apgrid"); }
+    keyed(g, aps, a => a.mac, apHTML);
+  }
+  const compat = S.oepl1Compat !== false;  // OEPL1 compatibility off (Settings): no OEPL1 panels
+  const leg = compat ? S.oepl1 || [] : [];
   $("#legacyPanel").hidden = !leg.length;
+  $("#oepl1ApPanel").hidden = !compat;
   if (leg.length) {
     let tb = $("#legacy tbody");
     if (!tb) {

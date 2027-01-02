@@ -3,6 +3,7 @@
 """Moving an OEPL1 AP to OEPL2 (oepl1ap.py), the S3 firmware in the AP library (apfirmware.py "bridge"), and the
 side channel (sidechan.py)."""
 import struct
+import time
 import unittest
 from unittest import mock
 
@@ -96,6 +97,36 @@ class TestMigrator(unittest.TestCase):
                 m.start("10.0.0.5")
 
 
+class TestUnreachable(unittest.TestCase):
+    """A move where the AP never asks for its firmware (a firewall, client isolation): it stops soon, and says why."""
+    def run_move(self, d_update=None):
+        m = oepl1ap.Migrator(mock.Mock())
+        job = {"ip": "127.0.0.1", "firmware": "f", "name": ""}
+
+        def update_ota(url, fields):  # (by now the download is registered)
+            for d in m.downloads.values():
+                d.update(d_update or {})
+            return 200, "ok"
+        real_sleep = time.sleep
+        with mock.patch.object(oepl1ap, "http_post", side_effect=update_ota), \
+                mock.patch.object(oepl1ap, "ASK_TIMEOUT_S", 0.3), \
+                mock.patch.object(m, "download_url", return_value="http://192.168.7.2:8470/migrate/x.bin"), \
+                mock.patch.object(oepl1ap.time, "sleep", lambda s: real_sleep(0.05)):
+            with self.assertRaises(ValueError) as cm:
+                m._move(job, b"firmware")
+        return str(cm.exception)
+
+    def test_never_asked(self):
+        e = self.run_move()
+        self.assertIn("did not reach this coordinator at http://192.168.7.2:8470", e)
+        self.assertIn("firewall", e)
+        self.assertIn("isolation", e)
+        self.assertIn("still runs OEPL1", e)
+
+    def test_asked_from_another_address(self):
+        self.assertIn("came from 10.9.9.9", self.run_move({"wrong_from": "10.9.9.9"}))
+
+
 class TestSideChannel(unittest.TestCase):
     def test_parse(self):
         i = {}
@@ -148,6 +179,15 @@ class TestDiscovery(unittest.TestCase):
                 mock.patch.object(oepl1ap, "http_json", return_value=dict(OEPL1_SYSINFO)):
             m.scan()
         self.assertEqual(m.coord.event.call_count, 1)  # ... not on every look
+
+    def test_compat_off(self):
+        m = oepl1ap.Migrator(mock.Mock(oepl1_compat=False))
+        with mock.patch.object(oepl1ap, "discover") as d:
+            f = m.scan()
+        d.assert_not_called()
+        self.assertIn("off", f["error"])
+        with self.assertRaisesRegex(ValueError, "off"):
+            m.start("10.0.0.9")
 
     def test_scan_error_is_kept(self):
         m = oepl1ap.Migrator(mock.Mock())

@@ -63,6 +63,37 @@ class TestWeb(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200)
         return r
 
+    async def test_key_rights(self):
+        cl = self.client
+        await self.login()
+        r = await cl.get("/api/keys/rights")
+        self.assertIn("tags.images", [x["id"] for x in (await r.json())["rights"]])
+        self.assertEqual((await cl.post("/api/keys", json={"label": "x", "rights": ["nope"]}, headers=X)).status, 400)
+        r = await cl.post("/api/keys", json={"label": "picture frame", "rights": ["tags.view", "tags.images"]}, headers=X)
+        key = (await r.json())["key"]
+        self.assertEqual((await r.json())["rights"], ["tags.view", "tags.images"])
+        full = (await (await cl.post("/api/keys", json={"label": "all"}, headers=X)).json())["key"]
+        await cl.post("/api/auth/logout", headers=X)
+        cl.session.cookie_jar.clear()
+        b, f = {"Authorization": "Bearer " + key}, {"Authorization": "Bearer " + full}
+        self.assertEqual((await cl.get("/api/tags", headers=b)).status, 200)
+        self.assertEqual((await cl.get("/api/tags/" + MAC, headers=b)).status, 200)
+        self.assertEqual((await cl.get("/api/version", headers=b)).status, 200)
+        r = await cl.post("/api/tags/%s/image" % MAC, json={"testcard": True}, headers=b)
+        self.assertEqual(r.status, 200, await r.text())
+        for method, path, body in (("PATCH", "/api/tags/" + MAC, {"alias": "x"}), ("POST", "/api/pairing", {"open": True}),
+                                   ("GET", "/api/aps", None), ("GET", "/api/keys", None), ("POST", "/api/keys", {}),
+                                   ("GET", "/api/activity", None), ("PUT", "/api/settings", {"oepl1_compat": False}),
+                                   ("GET", "/api/users", None), ("GET", "/api/debug-bundle", None)):
+            r = await cl.request(method, path, json=body, headers=b)
+            self.assertEqual(r.status, 403, "%s %s" % (method, path))
+        s = await (await cl.get("/api/state", headers=b)).json()
+        self.assertIn("tags", s)
+        self.assertNotIn("aps", s)
+        self.assertNotIn("events", s)
+        self.assertEqual((await cl.get("/api/aps", headers=f)).status, 200)  # a key without rights: full access
+        self.assertEqual((await cl.get("/api/keys", headers=f)).status, 200)
+
     async def test_auth_and_csrf(self):
         cl = self.client
         r = await cl.get("/api/auth/status")

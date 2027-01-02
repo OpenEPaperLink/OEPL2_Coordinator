@@ -49,6 +49,19 @@ class TestEstimate(unittest.TestCase):
     PW = {"sleep_uA": 1.6, "checkin_uC": 124.0}
     EN = {"per_kb_uC": 750, "image_uC": 130, "refresh_mC": {"0": 57.7}}
 
+    def test_plan_12_a_day(self):
+        now = 1_800_000_000
+        p = led.plan(self.PW, self.EN, (30, 300), [(now - 3600, 2048)], 0, 620, now=now)
+        self.assertEqual(p["per_day"], 12)
+        # a picture: 130 + 750 * 2 KB + 57.7 mC = 59.33 mC; 12 a day = 8.24 µA on top of the check-ins
+        self.assertEqual(p["picture_mC"], 59.33)
+        r30, r300 = p["rows"]
+        self.assertEqual(r30["avg_uA"], round(1.6 + 124 / 30 + 12 * 59330 / 86400, 2))
+        self.assertGreater(r300["months"], r30["months"])
+        self.assertIsNone(led.plan(None, self.EN, (30,), [], 0, 620))
+        nop = led.plan(self.PW, None, (30,), [], 0, 620)  # pictures' cost unknown: check-ins only
+        self.assertFalse(nop["pictures_counted"])
+
     def test_pictures_and_life(self):
         now = 1_800_000_000
         pics = [[now - i * 6 * 3600, 1024] for i in range(56)]  # 4 a day for 14 days, 1 KB each

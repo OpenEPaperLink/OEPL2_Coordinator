@@ -66,5 +66,36 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(self.l1.of(aplink.M_RELEASE), [])
 
 
+
+
+class TestManualChannel(unittest.TestCase):
+    """An AP's channel by hand (15, 20, 25, 26 only), shared on request, and back to automatic."""
+    def setUp(self):
+        self.d = tempdata({})
+        self.c = coordinator.Coordinator(self.d)
+        self.c._stop = True
+        B = "02aa00fffe000002"
+        self.c._write_aps({AP: {"name": "a", "target": "socket://127.0.0.1:1", "psk": "00" * 16},
+                           B: {"name": "b", "target": "socket://127.0.0.1:2", "psk": "11" * 16}})
+        self.c.ap_cfg = self.c._read_aps()
+        self.c.state["ap_channels"] = {AP: 15, B: 20}
+        self.B = B
+
+    def tearDown(self):
+        cleanup(self.d)
+
+    def test_by_hand_share_and_auto(self):
+        with self.assertRaisesRegex(ValueError, "one of 15, 20, 25, 26"):
+            self.c.set_ap(AP, channel=11)
+        with self.assertRaisesRegex(ValueError, "used by AP"):
+            self.c.set_ap(AP, channel=20)
+        self.c.set_ap(AP, channel=20, share=True)
+        self.assertEqual(self.c.state["ap_channels"][AP], 20)
+        self.assertTrue(self.c.state["ap_channel_fixed"][AP])
+        self.c.set_ap(AP, channel="auto")
+        self.assertNotIn(AP, self.c.state["ap_channel_fixed"])
+        self.assertEqual(self.c.state["ap_channels"][AP], 20)  # (it moves after its next measurement)
+
+
 if __name__ == "__main__":
     unittest.main()
